@@ -106,6 +106,7 @@ func TestRefusedLimitsDeleteTheServiceAndDeployNothing(t *testing.T) {
 	for _, tc := range []struct{ name, answer, want string }{
 		{"error", `{"errors":[{"message":"memoryGB above the plan limit"}]}`, "memoryGB above the plan limit"},
 		{"false", `{"data":{"serviceInstanceLimitsUpdate":false}}`, "limits"},
+		{"null", `{"data":{"serviceInstanceLimitsUpdate":null}}`, "limits"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, calls := limitsServer(t, 64, 0, tc.answer)

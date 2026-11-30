@@ -141,6 +141,7 @@ limits. [docs/deploy.md](docs/deploy.md) has the full guide, rollout and rollbac
 | `RUNNER_SERVICE_PREFIX` | Railway service-name prefix of the runners: a letter, a letter or digit, a dash, e.g. `rp-` (single pool) | `rr-` |
 | `MAX_RUNNERS` | services at a time (single pool) | `8` |
 | `RUNNER_REGION` | Railway region id for the runners, e.g. `us-east4-eqdc4a`, for every pool without a `region` of its own; the API's `regions` query lists them. Unset leaves placement to Railway (the workspace's preferred region) | unset |
+| `RUNNER_MEMORY_GB` / `RUNNER_VCPUS` | memory (in GB) and vCPU limit of each runner service, e.g. `4` and `2` (decimals allowed), set before its first deploy; one value for every pool. Each is optional and independent: an unset one keeps Railway's per-service limit. If Railway refuses a limit (above the plan's maximum, for example), the service is deleted and the create fails, so no runner starts without it. A cap too small for a build kills the job | unset |
 | `RUNNER_GROUP_ID` | the dedicated runner group of org runners; required for an `org:` scope, and the Default group (1) is refused | none |
 | `MAX_CREATE_PER_CYCLE` | services one pool creates in one cycle | `4` |
 | `POLL_SECONDS` | polling period (a queued-job webhook wakes a cycle sooner: after a 3 s debounce, and at least 20 s after the previous cycle started) | `120` |
@@ -285,10 +286,11 @@ default images stay sudo-free.
 * **No sudo** in the default images, so `sudo apt-get install` fails: use `setup-*` actions, a derived
   image, or the opt-in sudo variant.
 * **CPU and processes:** each container is capped by your Railway plan (for example 24 vCPU, 24 GB and
-  about 1,000 processes and threads). `nproc` shows the host's cores, not the quota; Node's
+  about 1,000 processes and threads), or lower by `RUNNER_VCPUS` and `RUNNER_MEMORY_GB`. `nproc` shows the host's cores, not the quota; Node's
   `os.availableParallelism()` reads the quota. Pass explicit `-j`/worker counts to be safe.
-* **Railway API:** 1,000 requests an hour per token. A job costs about four calls and a cycle one, so
-  roughly 230 jobs an hour at the default poll; every pool, and every controller sharing the token, shares that budget.
+* **Railway API:** 1,000 requests an hour per token. A job costs about four calls (five with
+  `RUNNER_MEMORY_GB` or `RUNNER_VCPUS` set) and a cycle one, so roughly 230 jobs an hour at the
+  default poll (190 with limits); every pool, and every controller sharing the token, shares that budget.
 * **GitHub API:** 5,000 requests an hour per installation, shared by every scope of that installation
   (one access token per installation). Run and job lists are read with `If-None-Match`, and an
   unchanged list (`304`) does not count against the limit. Prefer `repo:` scopes for large organizations:
@@ -302,6 +304,8 @@ default images stay sudo-free.
 Railway bills the CPU, memory and network the runner services actually use, plus a little for the
 controller, which idles most of the time. A job costs roughly its duration times the CPU and memory it
 uses; check your plan's prices. Keep `MAX_RUNNERS` and `MAX_JOB_MINUTES` as the real cap on spend.
+Where memory is metered, `RUNNER_MEMORY_GB` also bounds what one runner can hold, the page cache of a
+large build included.
 Railway's usage limits are set per **workspace**, not per project, and reaching the hard limit takes
 *every* workload in the workspace offline (Railway docs, usage limits, read 2026-10-17). Set a soft
 limit (an email alert) for the runner fleet, and a hard limit only if the workspace holds nothing

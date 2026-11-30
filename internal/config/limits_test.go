@@ -12,6 +12,9 @@ func TestTheRunnerLimitsAreOptional(t *testing.T) {
 	if err != nil || c.RunnerMemoryGB != 0 || c.RunnerVCPUs != 0 {
 		t.Fatalf("defaults memory %g vCPUs %g err %v, want both unset", c.RunnerMemoryGB, c.RunnerVCPUs, err)
 	}
+	if s := c.String(); !strings.Contains(s, "memory_gb=unset vcpus=unset") {
+		t.Errorf("String() %q should show unset limits as unset, not as 0", s)
+	}
 	m := base()
 	m["RUNNER_MEMORY_GB"] = " 4 "
 	m["RUNNER_VCPUS"] = "0.5"
