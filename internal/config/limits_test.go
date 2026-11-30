@@ -17,12 +17,12 @@ func TestTheRunnerLimitsAreOptional(t *testing.T) {
 	}
 	m := base()
 	m["RUNNER_MEMORY_GB"] = " 4 "
-	m["RUNNER_VCPUS"] = "0.5"
+	m["RUNNER_VCPUS"] = "0.25"
 	c, err = Load(env(m))
-	if err != nil || c.RunnerMemoryGB != 4 || c.RunnerVCPUs != 0.5 {
-		t.Fatalf("memory %g vCPUs %g err %v, want 4 and 0.5", c.RunnerMemoryGB, c.RunnerVCPUs, err)
+	if err != nil || c.RunnerMemoryGB != 4 || c.RunnerVCPUs != 0.25 {
+		t.Fatalf("memory %g vCPUs %g err %v, want 4 and 0.25", c.RunnerMemoryGB, c.RunnerVCPUs, err)
 	}
-	if s := c.String(); !strings.Contains(s, "memory_gb=4 ") || !strings.Contains(s, "vcpus=0.5") {
+	if s := c.String(); !strings.Contains(s, "memory_gb=4 ") || !strings.Contains(s, "vcpus=0.25 ") {
 		t.Errorf("String() %q should show the limits so a startup log shows the runners' size", s)
 	}
 }

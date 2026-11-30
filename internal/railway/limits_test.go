@@ -71,7 +71,7 @@ func TestCreateSendsOnlyTheLimitsThatAreSet(t *testing.T) {
 		value         float64
 	}{
 		{"memory only", 0.5, 0, "memoryGB", "vCPUs", 0.5},
-		{"vCPUs only", 0, 1.5, "vCPUs", "memoryGB", 1.5},
+		{"vCPUs only", 0, 0.5, "vCPUs", "memoryGB", 0.5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, calls := limitsServer(t, tc.memory, tc.vcpus, `{"data":{"serviceInstanceLimitsUpdate":true}}`)
