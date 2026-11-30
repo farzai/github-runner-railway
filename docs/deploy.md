@@ -116,6 +116,11 @@ controller again.
 3. Make every job you move Docker-free (no `docker://` actions, `docker` steps, `container:` or
    `services:`) and sudo-free.
 4. Add repositories to `RUNNER_SCOPES` one at a time and raise `MAX_RUNNERS` to your parallel jobs.
+   To cap each runner, set `RUNNER_MEMORY_GB` and/or `RUNNER_VCPUS` while `MAX_RUNNERS` is still `1`,
+   run one job, and check the runner service's limit in the Railway dashboard before you widen it. If
+   the token may not set limits, or a value is above the plan's maximum, every create fails: the
+   `cycle failed` log line carries Railway's message, and after `ALERT_FAILED_CYCLES` cycles the
+   failing alert fires and `/healthz` answers 503. Unset the variable to go back.
 5. **Rollback:** set the jobs' `runs-on` back to a hosted runner, stop the controller (remove its
    deployment or delete the service; `MAX_RUNNERS` cannot be 0), and delete any `<prefix>*` services
    of each pool left in the runner project.
@@ -175,7 +180,8 @@ touched (tested in `internal/railway`). Still:
   10 (Hobby) or 50 (Pro) a second (Railway docs, public API, read 2026-10-17). The limit actually
   applied is in the `X-RateLimit-Limit` header of every answer; a Pro workspace was observed at 1,000 an
   hour for project tokens on 2026-10-17, so plan for the header, not the table. A job costs about four
-  calls (create, configure, deploy, delete) and every cycle one list call, whatever the number of
+  calls (create, configure, deploy, delete; a fifth, the limits, when `RUNNER_MEMORY_GB` or `RUNNER_VCPUS`
+  is set) and every cycle one list call, whatever the number of
   pools; controllers that share a token share its budget. At 1,000 an hour and the default poll that is roughly 230 jobs an hour.
 * **GitHub API**: 5,000 requests an hour per installation (more above 20 repositories), shared by
   every scope of that installation. A cycle reads, per repository, four run lists (`queued`,
@@ -190,5 +196,7 @@ touched (tested in `internal/railway`). Still:
 * **Railway per-service limits** (Railway docs, plans, read 2026-10-17): up to 48 vCPU and 48 GB per
   service on Hobby, 1,000 vCPU and 1 TB on Pro, 100 GB ephemeral storage, image size 100 GB on Hobby.
   A runner service gets the workspace's default per-service limit (observed: 24 vCPU, 24 GB and a
-  limit of about 1,000 processes and threads, 2026-10-17). Railway documents no limit on services per
+  limit of about 1,000 processes and threads, 2026-10-17). `RUNNER_MEMORY_GB` and `RUNNER_VCPUS` set a
+  lower limit on each runner service before its first deploy. Size them for the heaviest job of every
+  pool, since one value applies to all: a job that needs more memory than the cap is killed. Railway documents no limit on services per
   project; a fleet of a few dozen short-lived services at once has worked.

@@ -29,6 +29,8 @@ type Config struct {
 	ProjectID     string
 	EnvironmentID string
 	Prefixes      []string // one per pool; service names start with one, e.g. "rr-"
+	MemoryGB      float64  // memory limit of each runner service; 0 leaves Railway's
+	VCPUs         float64  // vCPU limit of each runner service; 0 leaves Railway's
 	HTTP          *http.Client
 }
 
@@ -168,7 +170,8 @@ func (c *Client) runnerRest(name string) (string, bool) {
 }
 
 // Create makes a runner service of the pool (its image, in its region) with vars, never restarted,
-// and deploys it once. A service that cannot be configured is deleted, not left half-made.
+// capped at the configured limits, and deploys it once. A service that cannot be configured or
+// capped is deleted, not left half-made.
 func (c *Client) Create(ctx context.Context, pool reconcile.Pool, name string, vars map[string]string) (string, error) {
 	var created struct {
 		ServiceCreate struct {
@@ -196,11 +199,40 @@ func (c *Client) Create(ctx context.Context, pool reconcile.Pool, name string, v
 		map[string]any{"s": id, "e": c.cfg.EnvironmentID, "i": instance}, nil); err != nil {
 		return fail(err)
 	}
+	if err := c.limit(ctx, id); err != nil {
+		return fail(err)
+	}
 	if err := c.do(ctx, `mutation($s:String!,$e:String!){serviceInstanceDeployV2(serviceId:$s,environmentId:$e)}`,
 		map[string]any{"s": id, "e": c.cfg.EnvironmentID}, nil); err != nil {
 		return fail(err)
 	}
 	return id, nil
+}
+
+// limit sets the configured memory and vCPU limits on a new service before its first deploy.
+// A limit that is not set is left out, so Railway keeps its own value; with neither set, no call
+// is made. Railway answering false counts as a refusal: the runner must not start uncapped.
+func (c *Client) limit(ctx context.Context, id string) error {
+	in := map[string]any{"serviceId": id, "environmentId": c.cfg.EnvironmentID}
+	if c.cfg.MemoryGB > 0 {
+		in["memoryGB"] = c.cfg.MemoryGB
+	}
+	if c.cfg.VCPUs > 0 {
+		in["vCPUs"] = c.cfg.VCPUs
+	}
+	if len(in) == 2 {
+		return nil
+	}
+	var d struct {
+		Applied bool `json:"serviceInstanceLimitsUpdate"`
+	}
+	if err := c.do(ctx, `mutation($i:ServiceInstanceLimitsUpdateInput!){serviceInstanceLimitsUpdate(input:$i)}`, map[string]any{"i": in}, &d); err != nil {
+		return err
+	}
+	if !d.Applied {
+		return fmt.Errorf("railway: the resource limits were not applied")
+	}
+	return nil
 }
 
 // Delete removes a service from the environment.

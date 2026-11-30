@@ -4,7 +4,9 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -20,7 +22,8 @@ type Config struct {
 	RailwayProject, RailwayEnv       string
 	Pools                            []reconcile.Pool
 	RunnerGroupID                    int
-	MaxCreatePerCycle                int // per pool, per cycle
+	MaxCreatePerCycle                int     // per pool, per cycle
+	RunnerMemoryGB, RunnerVCPUs      float64 // limits of each runner service; 0 is unset
 	Interval, StartupGrace, IdleTTL  time.Duration
 	MaxAge, AlertAfter               time.Duration
 	FailAlertAfter                   int // failed cycles in a row before an alert and a 503
@@ -38,7 +41,15 @@ func (c Config) String() string {
 		}
 		pools = append(pools, fmt.Sprintf("[label=%s prefix=%s region=%s image=%s max=%d scopes=%s]", p.Label, p.Prefix, p.Region, p.Image, p.MaxRunners, strings.Join(keys, ",")))
 	}
-	return fmt.Sprintf("pools=%s interval=%s", strings.Join(pools, " "), c.Interval)
+	return fmt.Sprintf("pools=%s memory_gb=%s vcpus=%s interval=%s", strings.Join(pools, " "), limitText(c.RunnerMemoryGB), limitText(c.RunnerVCPUs), c.Interval)
+}
+
+// limitText is a runner limit as the startup log shows it: the number, or unset.
+func limitText(v float64) string {
+	if v == 0 {
+		return "unset"
+	}
+	return strconv.FormatFloat(v, 'g', -1, 64)
 }
 
 // Labels is every pool's label, in pool order.
@@ -100,7 +111,10 @@ func Load(get func(string) string) (Config, error) {
 	c.MaxAge = time.Duration(num("MAX_JOB_MINUTES", 360)+10) * time.Minute
 	c.AlertAfter = time.Duration(num("ALERT_QUEUED_MINUTES", 5)) * time.Minute
 	c.FailAlertAfter = num("ALERT_FAILED_CYCLES", 3)
-	if err != nil {
+	var memErr, cpuErr error
+	c.RunnerMemoryGB, memErr = positive(get, "RUNNER_MEMORY_GB")
+	c.RunnerVCPUs, cpuErr = positive(get, "RUNNER_VCPUS")
+	if err = errors.Join(err, memErr, cpuErr); err != nil {
 		return Config{}, err
 	}
 	if c.Pools, err = loadPools(get); err != nil {
@@ -139,6 +153,19 @@ func number(get func(string) string, name string, def int) (int, error) {
 	n, err := strconv.Atoi(v)
 	if err != nil || n < 0 {
 		return def, fmt.Errorf("config: %s is not a non-negative number", name)
+	}
+	return n, nil
+}
+
+// positive reads a positive, finite number, 0 when the variable is unset.
+func positive(get func(string) string, name string) (float64, error) {
+	v := strings.TrimSpace(get(name))
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseFloat(v, 64)
+	if err != nil || !(n > 0) || math.IsInf(n, 1) {
+		return 0, fmt.Errorf("config: %s must be a positive number, e.g. 4 or 0.5", name)
 	}
 	return n, nil
 }
