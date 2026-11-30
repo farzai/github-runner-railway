@@ -29,6 +29,8 @@ type Config struct {
 	ProjectID     string
 	EnvironmentID string
 	Prefixes      []string // one per pool; service names start with one, e.g. "rr-"
+	MemoryGB      float64  // memory limit of each runner service; 0 leaves Railway's
+	VCPUs         float64  // vCPU limit of each runner service; 0 leaves Railway's
 	HTTP          *http.Client
 }
 

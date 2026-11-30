@@ -20,7 +20,8 @@ type Config struct {
 	RailwayProject, RailwayEnv       string
 	Pools                            []reconcile.Pool
 	RunnerGroupID                    int
-	MaxCreatePerCycle                int // per pool, per cycle
+	MaxCreatePerCycle                int     // per pool, per cycle
+	RunnerMemoryGB, RunnerVCPUs      float64 // limits of each runner service; 0 is unset
 	Interval, StartupGrace, IdleTTL  time.Duration
 	MaxAge, AlertAfter               time.Duration
 	FailAlertAfter                   int // failed cycles in a row before an alert and a 503
