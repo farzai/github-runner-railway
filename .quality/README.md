@@ -23,10 +23,10 @@ the lines git counts for it: a file the gate cannot read must never pass as unch
 
 ## Coverage
 
-`go test -coverprofile` writes module paths (`github.com/farzai/github-runner-railway/internal/...`). mutator, at the
-pinned commit, matches a profile entry only when the checkout's path ends with the module path, so on CI it would mark
-every site as uncovered and mutate nothing. The job writes the raw profile to `target/coverage/profile.out`, and the
-gate writes a copy with repository paths to `target/coverage/coverage.out`, which both crapper and mutator read.
+`go test -coverprofile` writes module paths (`github.com/farzai/github-runner-railway/internal/...`). The gate's
+coverage check looks a changed file up by its repository path, so it would find none of them in the raw profile. The
+job writes the raw profile to `target/coverage/profile.out`, and the gate writes a copy with repository paths to
+`target/coverage/coverage.out`, which crapper and mutator read too (at the pinned commits they match either form).
 
 A line is executable when a block of the profile spans it. It is untested when every block that spans it has a count of
 0, unless the line is blank, a comment, or only braces and parentheses. A changed file the profile does not list at all
@@ -98,6 +98,10 @@ mutator runs each mutant in a copy of the tree under `target/mutation-workers`. 
 `go test -count=1` on the mutated file's own package there, and logs the verdict. Go's build cache is safe to share,
 so mutants of one file run in parallel, one per CPU of the runner (from the cgroup's `cpu.max` when it sets a quota).
 
+Before the first mutant of a file, mutator runs the tests once on the unmutated copy in a worker. When that run fails,
+mutator exits 2 with "Worker build failed for <file> before any mutation" and the gate fails: a worker that cannot run
+the tests would otherwise count every mutant as killed.
+
 The gate first scans each changed file for mutation sites, then requires a KILLED or SURVIVED verdict for every site
 it found. It fails rather than passes when the scan exits non-zero or prints anything but one `Scan: N mutation
 sites` header with N site lines under it, and when a site gets no verdict (mutator marks a site no test covers
@@ -107,7 +111,8 @@ compile counts as killed (mutator's rule).
 The budget is time, sized to the change. After the scan, the gate times one run of `mutant-tests.sh` on the first
 changed file with sites; a failing run fails the check before anything is mutated. The budget is the time spent so
 far, plus for each file its sites divided by the workers (rounded up) and one round for mutator's own baseline run,
-times that measured time; never below 5 minutes and never above 30. The report prints the budget and its inputs.
+times that measured time; the unmutated run in a worker is not counted. It is never below 5 minutes and never above
+30. The report prints the budget and its inputs.
 
 When the budget runs out, the gate kills mutator and every process it started (they carry the run's
 `QUALITY_GATE_TAG`, found through `/proc`, so Linux only), fails, and lists what was killed, what survived and which

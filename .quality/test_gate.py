@@ -861,6 +861,21 @@ class EndToEnd(InRepo):
         self.assertIn("survivor internal/core/abs.go:5 > -> >= (NOT explained)", out)
         self.assertNotIn("### CRAP: FAIL", out)
 
+    def test_tests_that_cannot_run_in_a_worker_fail_the_gate_instead_of_killing_every_mutant(self) -> None:
+        self.write("internal/core/abs.go", "package core\n\n// Pos reports whether n is above zero.\nfunc Pos(n int) bool {\n\treturn n > 0\n}\n")
+        self.write(
+            "internal/core/abs_test.go",
+            'package core\n\nimport (\n\t"os"\n\t"strings"\n\t"testing"\n)\n\nfunc TestPos(t *testing.T) {\n'
+            '\tif dir, _ := os.Getwd(); strings.Contains(dir, "mutation-workers") {\n\t\tt.Fatal("cannot run in a worker")\n\t}\n'
+            "\tif !Pos(1) || Pos(0) {\n\t\tt.Fatal()\n\t}\n}\n",
+        )
+        self.commit()
+        code, out = self.gate()
+        self.assertEqual(code, 1, out)
+        self.assertIn("### Mutation: FAIL", out)
+        self.assertIn("Worker build failed for internal/core/abs.go before any mutation", out)
+        self.assertNotIn("mutant(s) killed", out)
+
     def test_no_go_change_judges_nothing(self) -> None:
         self.write("docs/notes.md", "notes\n")
         self.commit()
