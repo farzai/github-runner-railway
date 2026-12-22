@@ -21,8 +21,8 @@ Scope is Go under cmd/ and internal/, minus *_test.go files and testdata/ direct
 
 Run from the repository root with crapper, dryer and mutator importable and on the PATH (see
 .quality/requirements.txt), after `go test -coverprofile=target/coverage/profile.out ./...`. go test writes module
-paths into the profile, which mutator cannot match to a checkout, so the gate first writes a copy with repository
-paths to target/coverage/coverage.out, where crapper and mutator read it.
+paths into the profile, but the coverage check looks files up by repository path, so the gate first writes a copy with
+repository paths to target/coverage/coverage.out, where crapper and mutator read it too.
 
 Exit 0 when every check passes, 1 when any fails. The report goes to stdout and to GITHUB_STEP_SUMMARY.
 """
