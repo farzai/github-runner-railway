@@ -115,8 +115,9 @@ RUN curl -fsSL -o /tmp/node.tar.xz "https://nodejs.org/dist/v${NODE_VERSION}/nod
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 # Redis too when REDIS_VERSION is set (empty by default, so the published pg image is unchanged).
 ARG REDIS_VERSION=""
-ARG REDIS_KEY_SHA256=817b5a78358d00ed6b71884d70ad5d2eab9934badca1a34299fdc6a2e4a8ad20
-COPY install-redis.sh ci-redis /tmp/redis/
+# sha256 of redis.asc, a copy of https://packages.redis.io/keys/deb (Redis signing key)
+ARG REDIS_KEY_SHA256=55a8b326eaac745c3fdf3e3be75d3dde0190464efa02a66e192abefbd545accf
+COPY install-redis.sh redis.asc ci-redis /tmp/redis/
 RUN if [ -n "${REDIS_VERSION}" ]; then \
       REDIS_VERSION="${REDIS_VERSION}" REDIS_KEY_SHA256="${REDIS_KEY_SHA256}" bash /tmp/redis/install-redis.sh \
       && install -m 0755 /tmp/redis/ci-redis /usr/local/bin/ci-redis; \
@@ -153,8 +154,9 @@ WORKDIR /home/runner
 FROM base AS redis
 USER root
 ARG REDIS_VERSION=6:8.10.2-1rl1~noble1
-ARG REDIS_KEY_SHA256=817b5a78358d00ed6b71884d70ad5d2eab9934badca1a34299fdc6a2e4a8ad20
-COPY install-redis.sh ci-redis /tmp/redis/
+# sha256 of redis.asc, a copy of https://packages.redis.io/keys/deb (Redis signing key)
+ARG REDIS_KEY_SHA256=55a8b326eaac745c3fdf3e3be75d3dde0190464efa02a66e192abefbd545accf
+COPY install-redis.sh redis.asc ci-redis /tmp/redis/
 RUN bash /tmp/redis/install-redis.sh \
  && install -m 0755 /tmp/redis/ci-redis /usr/local/bin/ci-redis \
  && rm -rf /tmp/redis
