@@ -234,7 +234,8 @@ steps:
 `ci-redis` runs `redis-server` as the runner user on 127.0.0.1 only (a free port unless one is given),
 without persistence, waits until it answers `PING`, and writes `CI_REDIS_URL`, `CI_REDIS_PORT` and
 `CI_REDIS_DIR` to `$GITHUB_ENV`; `ci-redis stop` shuts it down. Redis comes from packages.redis.io,
-with the signing key pinned by sha256 and the version pinned in `image/Dockerfile`.
+with the signing key pinned by sha256 and the version pinned in `image/Dockerfile`. The key is
+`image/redis.asc`, fingerprint `7D18 B311 8601 AE8E 7164 060C 1DAF BC58 6C45 B649`.
 
 ### Your own image
 
