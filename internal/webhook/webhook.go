@@ -45,7 +45,7 @@ type payload struct {
 // secret nothing can be verified, so everything is refused.
 func Handler(secret string, labels []string, handle func(Event)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
+		if http.MethodPost != r.Method {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
@@ -88,7 +88,7 @@ func carriesAny(jobLabels, labels []string) bool {
 }
 
 func verified(secret, header string, body []byte) bool {
-	if secret == "" || !strings.HasPrefix(header, "sha256=") {
+	if !strings.HasPrefix(header, "sha256=") || secret == "" {
 		return false
 	}
 	got, err := hex.DecodeString(strings.TrimPrefix(header, "sha256="))
