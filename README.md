@@ -27,6 +27,17 @@ It is meant for **private repositories** of one owner or team. Read [Limits](#li
 * **Webhook plus poll.** The webhook only wakes the controller; every `POLL_SECONDS` it reads GitHub
   and Railway afresh and reconciles: create a runner for every queued job no runner is coming for,
   remove finished, idle-surplus or overdue services.
+* **Held-back jobs keep one spare runner.** GitHub lists the jobs that `max-parallel` or a concurrency
+  group holds back as `queued`. When a runner has been online and idle for longer than
+  `IDLE_TTL_SECONDS` next to jobs queued for as long, the controller counts those jobs as held back: the
+  scope keeps one idle runner for the next job let through, its other runners go once they pass the
+  limit, and the room under `MAX_RUNNERS` is free for other scopes. Jobs queued more recently still
+  count one runner each. When the spare runners are taken one after another and none is seen idle, the
+  allowance doubles (2, 4, 8) until it covers the queue. A runner idle for five times the limit is
+  replaced, in case it is one GitHub never gives a job. The `held_back` field of the `cycle` log line
+  names these scopes. Each spare counts toward `MAX_RUNNERS`, so with as many held-back scopes as places
+  the others still wait. This is kept in memory, so after a restart the
+  controller learns it again.
 
 | Path | What |
 | --- | --- |
@@ -146,7 +157,7 @@ limits. [docs/deploy.md](docs/deploy.md) has the full guide, rollout and rollbac
 | `MAX_CREATE_PER_CYCLE` | services one pool creates in one cycle | `4` |
 | `POLL_SECONDS` | polling period (a queued-job webhook wakes a cycle sooner: after a 3 s debounce, and at least 20 s after the previous cycle started) | `120` |
 | `STARTUP_GRACE_SECONDS` | how long a registered runner may stay offline before its service is removed | `300` |
-| `IDLE_TTL_SECONDS` | how long a surplus idle runner is kept | `120` |
+| `IDLE_TTL_SECONDS` | how long a surplus idle runner is kept, from when the controller first sees it online; also how long one must wait before the queued jobs beside it count as held back | `120` |
 | `MAX_JOB_MINUTES` | job timeout; a service older than this plus 10 minutes is removed | `360` |
 | `ALERT_QUEUED_MINUTES` / `ALERT_WEBHOOK_URL` | log an alert (and POST `{"text": ...}` to the URL) when a job waits this long with no runner coming | `5` / none |
 | `ALERT_FAILED_CYCLES` | after this many failed cycles in a row: one alert (naming scopes unreadable that long), `/healthz` 503, and one "recovered" alert when a cycle succeeds again. A scope GitHub answers 404 for this many cycles in a row raises one alert of its own | `3` |
@@ -332,7 +343,7 @@ pin a version (or a digest, `image@sha256:...`) so a runner never changes under 
 | `/healthz` `"error": true` | the last cycle failed; the `cycle failed` log line says why (often a GitHub or Railway API error, which the next cycle retries) |
 | A job stays queued, and its run is missing from `GET /repos/{repo}/actions/runs?status=queued` | GitHub's status filter sometimes leaves a queued run out. Each cycle also reads the 20 newest runs without the filter and serves their queued jobs (`unlisted_jobs` on `/healthz`, a warn line per job). A run pushed out of the 20 newest is never found that way: cancel it and re-run it |
 | A job stays queued | the job's labels must all be among `self-hosted`, `linux`, `x64` and your label; its repository must be in `RUNNER_SCOPES` and the App installed on it; `MAX_RUNNERS` may be reached |
-| How often cycles run, and what they cost | every cycle logs one `cycle` line: `duration`, `github_calls`, `railway_calls`, `created`, `reaped`, `failed` |
+| How often cycles run, and what they cost | every cycle logs one `cycle` line: `duration`, `github_calls`, `railway_calls`, `created`, `reaped`, `held_back` (the scopes whose old queued jobs count as held back), `failed` |
 | Runner services pile up | each should go about a minute after its job ends ("runner gone" in the log); check the Railway token can delete services |
 | `docker: command not found` | expected: see Limits |
 

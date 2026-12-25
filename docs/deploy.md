@@ -172,7 +172,8 @@ touched (tested in `internal/railway`). Still:
   times the workflows that can run together; for several, the sum at your busiest hour. Each runner
   is a container with its own CPU and memory, so this is also your spend cap. Watch `queued` in
   `/healthz` and the `cycle` log line: jobs that wait while `services` equals `MAX_RUNNERS` (the sum of the pools' maximums) mean the
-  cap is too low.
+  cap is too low. Jobs held back by `max-parallel` also count in `queued` but need no more room: each
+  repository or org with such jobs keeps one idle runner, which counts toward the maximum.
 * **`MAX_CREATE_PER_CYCLE`**: how many runners one pool may start in one cycle, about the size of a
   burst (one push's matrix). Higher starts a burst faster but spends more Railway calls at once; N
   pools can start up to N times that many in one cycle.

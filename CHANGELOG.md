@@ -5,6 +5,14 @@ the major version is 0, a minor release may change configuration (each such chan
 
 ## [Unreleased]
 
+### Fixed
+- Jobs that `max-parallel` or a concurrency group holds back no longer fill the pool with idle runners and starve the other scopes, but for one spare runner per held-back scope: with as many such scopes as `MAX_RUNNERS`, the spares still fill the pool and another scope waits. GitHub lists them as queued, so each got a runner that could not get a job but was never surplus either. Now a runner that stays idle for longer than `IDLE_TTL_SECONDS` next to jobs queued for as long shows they are held back: the scope keeps one spare runner, the others go, and newer jobs still get a runner each. When spares are taken one after another, the scope gets more again. The `cycle` log line names the scopes in `held_back`. No new setting and no new API call.
+- A removal that GitHub refuses (the runner just turned busy) or that fails no longer makes room for a new runner, so a cycle does not go over `MAX_RUNNERS`.
+
+### Changed
+- `IDLE_TTL_SECONDS` counts from when the controller first sees a runner online, not from when its service was made, so a slow start is not read as idle time. A surplus runner stays that much longer, and after a controller restart the time starts again.
+- A runner idle for five times `IDLE_TTL_SECONDS` is replaced even when jobs are queued, so one that is online but never gets a job does not keep a place until `MAX_JOB_MINUTES`.
+
 ## [0.2.0] - 2026-12-22
 
 ### Added

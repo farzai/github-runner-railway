@@ -1,6 +1,7 @@
 // Package controller runs the loop: look at GitHub and Railway, ask reconcile for a plan,
-// apply it. GitHub and Railway are the truth, read afresh each cycle; nothing is remembered
-// between cycles except which late jobs were already alerted.
+// apply it. GitHub and Railway are the truth, read afresh each cycle. Besides what the alerts need,
+// two things are remembered between cycles, and a restart only learns them again: since when each
+// runner has been idle, and which scopes have jobs GitHub holds back.
 package controller
 
 import (
@@ -65,6 +66,9 @@ type Controller struct {
 	alerted map[int64]string       // job id -> scope key
 	status  atomic.Pointer[Status] // the last cycle's outcome, replaced whole and never changed after
 
+	idleSince map[string]map[string]time.Time      // scope key -> runner name -> when it was first seen idle
+	held      map[string]map[string]reconcile.Hold // pool prefix -> the Held of its last plan
+
 	failures    int                  // failed cycles in a row
 	lastSuccess time.Time            // the end of the last cycle with no error
 	scopeFails  map[string]int       // scope key -> cycles in a row it could not be read, a 404 aside
@@ -115,6 +119,7 @@ func New(cfg Config, gh GH, rw RW) *Controller {
 		cfg.FailAlertAfter = 3
 	}
 	return &Controller{cfg: cfg, scopes: distinctScopes(cfg.Pools), gh: gh, rw: rw, now: time.Now, wake: make(chan struct{}, 1), alerted: map[int64]string{},
+		idleSince: map[string]map[string]time.Time{}, held: map[string]map[string]reconcile.Hold{},
 		scopeFails: map[string]int{}, missing: map[string]int{}, goneAlerted: map[string]bool{}, lowWarn: map[string]time.Time{}}
 }
 
@@ -233,9 +238,10 @@ func (c *Controller) Cycle(ctx context.Context) (err error) {
 	defer func() {
 		c.cfg.Log.Info("cycle", "duration", time.Since(began).Round(time.Millisecond).String(), "github_calls", calls(c.gh)-ghBefore,
 			"railway_calls", calls(c.rw)-rwBefore, "created", created, "reaped", reaped, "unlisted", gap.jobs,
-			"unlisted_read_failed", gap.readFailed, "failed", err != nil)
+			"unlisted_read_failed", gap.readFailed, "held_back", c.heldBack(), "failed", err != nil)
 	}()
 	rd := c.readScopes(ctx)
+	c.markIdle(now, rd.runners)
 	gap = unlistedGap{jobs: c.warnUnlisted(rd.jobs), readFailed: rd.unlistedReadFailed}
 	errs := rd.errs
 	all, err := c.rw.List(ctx)
@@ -256,6 +262,38 @@ func (c *Controller) Cycle(ctx context.Context) (err error) {
 	c.warnLowLimits()
 	c.record(now, errs, sum.services, sum.queued, gap)
 	return errors.Join(errs...)
+}
+
+// heldBack names each pool and scope whose old queued jobs count as held back.
+func (c *Controller) heldBack() []string {
+	var out []string
+	for _, p := range c.cfg.Pools {
+		for _, s := range p.Scopes {
+			if _, ok := c.held[p.Prefix][s.Key()]; ok {
+				out = append(out, p.Label+" "+s.Key())
+			}
+		}
+	}
+	return out
+}
+
+// markIdle stamps each idle runner with when it was first seen idle, which starts once it is online,
+// so a slow start is not idle time. A scope that could not be read keeps its marks.
+func (c *Controller) markIdle(now time.Time, runners map[string][]reconcile.Runner) {
+	for key, rs := range runners {
+		seen := map[string]time.Time{}
+		for i, r := range rs {
+			if r.Busy || r.Offline {
+				continue
+			}
+			since, ok := c.idleSince[key][r.Name]
+			if !ok {
+				since = now
+			}
+			rs[i].IdleSince, seen[r.Name] = since, since
+		}
+		c.idleSince[key] = seen
+	}
 }
 
 // lookable drops the services of a configured scope that could not be read this cycle: a guess about
@@ -302,32 +340,47 @@ func (c *Controller) cyclePool(ctx context.Context, now time.Time, p reconcile.P
 		o.queued += n
 	}
 	plan := reconcile.Make(reconcile.Input{
-		Now: now, Queued: queued, Services: mine, Runners: rd.runners,
+		Now: now, Queued: queued, Old: queuedLongerThan(c.cfg.IdleTTL, now, jobs), Services: mine, Runners: rd.runners, Held: c.held[p.Prefix],
 		Params: reconcile.Params{MaxRunners: p.MaxRunners, MaxCreatePerCycle: c.cfg.MaxCreatePerCycle, StartupGrace: c.cfg.StartupGrace,
 			IdleTTL: c.cfg.IdleTTL, MaxAge: c.cfg.MaxAge, Scopes: readable},
 	})
-	for _, r := range plan.Reap {
-		deleted, err := c.reap(ctx, r)
-		if err != nil {
-			o.errs = append(o.errs, err)
-			continue
-		}
-		if deleted {
-			o.reaped++
-		}
-	}
+	c.held[p.Prefix] = plan.Held
+	left := len(mine) - c.reapAll(ctx, plan.Reap, &o)
 	createdBy := map[string]int{}
 	for _, cr := range plan.Create {
+		if left+o.created >= p.MaxRunners {
+			break // the plan counted on a removal that did not happen
+		}
 		if err := c.create(ctx, p, scopeByKey(readable, cr.Scope)); err != nil {
 			o.errs = append(o.errs, err)
 			continue
 		}
 		createdBy[cr.Scope]++
+		plan.Made(cr.Scope)
 		o.created++
 	}
 	c.alertLate(now, p, jobs, mine, rd.runners, createdBy)
-	o.services = len(mine) + len(plan.Create) - len(plan.Reap)
+	o.services = left + o.created
 	return o
+}
+
+// reapAll applies the removals and returns how many places they free. A runner that turned busy or could
+// not be removed keeps its place; a finished container that Railway did not delete runs nothing and has none.
+func (c *Controller) reapAll(ctx context.Context, reaps []reconcile.Reap, o *poolOutcome) int {
+	freed := 0
+	for _, r := range reaps {
+		deleted, err := c.reap(ctx, r)
+		if err != nil {
+			o.errs = append(o.errs, err)
+		}
+		if deleted {
+			o.reaped++
+		}
+		if deleted || r.RunnerID == 0 {
+			freed++
+		}
+	}
+	return freed
 }
 
 // poolJobs are the pool's scopes that could be read this cycle, and in each the jobs that ask for
@@ -350,6 +403,19 @@ func poolJobs(p reconcile.Pool, rd scopeReads) ([]reconcile.Scope, map[string][]
 		jobs[s.Key()], queued[s.Key()] = js, len(js)
 	}
 	return readable, jobs, queued
+}
+
+// queuedLongerThan counts each scope's jobs queued for longer than d; one with no known time is not.
+func queuedLongerThan(d time.Duration, now time.Time, jobs map[string][]ghapp.Job) map[string]int {
+	n := map[string]int{}
+	for key, js := range jobs {
+		for _, j := range js {
+			if !j.CreatedAt.IsZero() && now.Sub(j.CreatedAt) > d {
+				n[key]++
+			}
+		}
+	}
+	return n
 }
 
 // scopeReads is what reading every scope in a cycle found.

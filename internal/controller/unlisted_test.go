@@ -117,6 +117,7 @@ func TestHealthzServicesLeaveOutAReapedService(t *testing.T) {
 	gh := &fakeGH{runners: map[string][]reconcile.Runner{repo.Key(): {{ID: 7, Name: name}}}}
 	rw := &fakeRW{services: []reconcile.Service{{ID: "s1", Name: name, ScopeHash: repo.Hash(), CreatedAt: now.Add(-time.Hour)}}}
 	c := newC(gh, rw)
+	cycleBefore(t, c, 5*time.Minute)
 	if err := c.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
