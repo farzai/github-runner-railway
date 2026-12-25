@@ -30,6 +30,23 @@ func TestAHeldBackScopeKeepsOneSpareAndAsksForNoMore(t *testing.T) {
 	}
 }
 
+func TestASpareIdleForFiveLimitsIsReplaced(t *testing.T) {
+	if p := plan(heldInput(9, 1, 10*time.Minute)); len(p.Reap) != 0 || len(p.Create) != 0 {
+		t.Errorf("plan %+v at five limits, want the spare kept", p)
+	}
+	in := heldInput(9, 1, 10*time.Minute+time.Second)
+	in.Params = params()
+	in.Params.MaxRunners = 1
+	p := plan(in)
+	if r, gone := reaped(p, "rr-a"); !gone || r.Reason != "never got a job" || createsFor(p, org) != 1 {
+		t.Errorf("plan %+v past five limits, want the spare replaced in its place", p)
+	}
+	// until its create goes through there is no spare, so none can count as taken
+	if h := p.Held[org.Key()]; h != (Hold{}) {
+		t.Errorf("hold %+v, want no spare noted", h)
+	}
+}
+
 func TestIdleTimeAtTheLimitIsNotPastIt(t *testing.T) {
 	p := plan(heldInput(9, 5, 2*time.Minute))
 	if _, held := p.Held[org.Key()]; held || len(p.Reap) != 0 || createsFor(p, org) != 4 {
@@ -76,7 +93,8 @@ func TestTheAllowanceGrowsOnlyWhenSparesAreTakenInARow(t *testing.T) {
 		{"the allowance covers the queue", gone, Hold{Taken: 5, Spare: true}, Hold{Taken: 5}, 9},
 		{"no spare was there to take", gone, Hold{Taken: 1}, Hold{Taken: 1}, 1},
 		{"a spare still starting", starting(heldInput(9, 1, 0)), Hold{Taken: 1}, Hold{Taken: 1, Spare: true}, 0},
-		{"a spare seen idle", up, Hold{Taken: 3, Spare: true}, Hold{Spare: true}, 0},
+		{"a spare seen idle for a moment", up, Hold{Taken: 3, Spare: true}, Hold{Taken: 3, Spare: true}, 3},
+		{"a spare idle past the limit", heldInput(9, 1, 3*time.Minute), Hold{Taken: 3, Spare: true}, Hold{Spare: true}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.in.Params = params()

@@ -1,8 +1,11 @@
 package controller
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +33,7 @@ type simRunner struct {
 	id     int64
 	online time.Time
 	job    *simJob
+	dud    bool // online, but GitHub never gives it a job
 }
 
 // sim is GitHub and Railway with a clock: runners start, take the jobs max-parallel lets through and
@@ -39,6 +43,8 @@ type sim struct {
 	at          time.Time
 	poll        time.Duration // the time between two cycles
 	startup     time.Duration
+	handout     time.Duration // how long GitHub takes to give a runner that came online its first job
+	duds        int           // the first so many runners made are duds
 	maxParallel map[string]int
 	jobs        []*simJob
 	runners     []*simRunner
@@ -102,7 +108,7 @@ func (s *sim) tick() {
 	}
 	s.runners = left
 	for _, r := range s.runners {
-		if r.job != nil || s.at.Before(r.online) {
+		if r.job != nil || r.dud || s.at.Before(r.online.Add(s.handout)) {
 			continue
 		}
 		if j := s.next(r.scope); j != nil {
@@ -133,7 +139,8 @@ func (s *sim) Runners(_ context.Context, sc reconcile.Scope) ([]reconcile.Runner
 
 func (s *sim) JITConfig(_ context.Context, sc reconcile.Scope, name, _ string) (string, int64, error) {
 	s.nextID++
-	s.runners = append(s.runners, &simRunner{scope: sc, id: s.nextID, online: s.at.Add(s.startup),
+	s.duds--
+	s.runners = append(s.runners, &simRunner{scope: sc, dud: s.duds >= 0, id: s.nextID, online: s.at.Add(s.startup),
 		svc: reconcile.Service{ID: "id-" + name, Name: name, ScopeHash: sc.Hash(), CreatedAt: s.at}})
 	s.created[sc.Key()]++
 	return "JIT", s.nextID, nil
@@ -244,11 +251,13 @@ func TestThePoolDoesNotMakeAndRemoveRunnersInTurnWhileAMatrixRuns(t *testing.T) 
 				}
 				t.Logf("made %d, removed idle %d", s.created[repo.Key()], s.idleReaped[repo.Key()])
 				// 8 places: 3 run, 1 waits for the next job, 4 go once. At the end the waiting one may go too.
-				if got := s.idleReaped[repo.Key()]; got > 5 {
-					t.Errorf("%d idle runners removed over the matrix, want at most 5", got)
+				// The waiting one is also replaced each time it was idle for 5 limits of 2 minutes.
+				most := 5 + int(s.at.Sub(now)/(10*time.Minute))
+				if got := s.idleReaped[repo.Key()]; got > most {
+					t.Errorf("%d idle runners removed over the matrix, want at most %d", got, most)
 				}
-				if got := s.created[repo.Key()]; got > 17 {
-					t.Errorf("%d runners made for 12 jobs, want at most 17", got)
+				if got := s.created[repo.Key()]; got > 12+most {
+					t.Errorf("%d runners made for 12 jobs, want at most %d", got, 12+most)
 				}
 			})
 		}
@@ -285,6 +294,115 @@ func TestNewJobsInAHeldBackScopeGetRunnersAtOnce(t *testing.T) {
 	s.run(c, 90*time.Second, never)
 	if s.running(repo, "") != 4 {
 		t.Errorf("%d of the 4 new jobs running after 90 s", s.running(repo, ""))
+	}
+}
+
+// A runner that stays online and gets no job looks like a hold. It is replaced after a few limits, so
+// it costs the scope minutes: 34 minutes without the hold, and hours when it kept the spare's place.
+func TestARunnerThatNeverGetsAJobDoesNotStarveItsScope(t *testing.T) {
+	for _, tc := range []struct {
+		duds  int
+		limit time.Duration
+	}{{1, 45 * time.Minute}, {2, 45 * time.Minute}, {8, time.Hour}} {
+		for _, poll := range []time.Duration{30 * time.Second, 2 * time.Minute} {
+			t.Run(fmt.Sprintf("%d duds poll %s", tc.duds, poll), func(t *testing.T) {
+				s := newSim(t)
+				s.poll, s.duds = poll, tc.duds
+				s.queue(repo, "", 20, 10*time.Minute)
+				done := s.run(s.controller(), 7*time.Hour, func() bool { return s.unfinished(repo) == 0 })
+				if took := s.at.Sub(now); !done || took > tc.limit {
+					t.Errorf("the queue took %s, want at most %s", took, tc.limit)
+				}
+			})
+		}
+	}
+}
+
+// A runner seen idle for a moment before GitHub hands it its job does not show a hold: the scope still
+// gets its whole pool back.
+func TestASpareSeenIdleJustBeforeItsJobDoesNotKeepTheHold(t *testing.T) {
+	for _, poll := range []time.Duration{30 * time.Second, 2 * time.Minute} {
+		t.Run("poll "+poll.String(), func(t *testing.T) {
+			s := newSim(t)
+			s.poll, s.startup, s.handout = poll, poll-time.Second, 5*time.Second
+			s.maxParallel["m"] = 0
+			s.queue(repo, "m", 24, 10*time.Minute)
+			c := s.controller()
+			s.run(c, 10*time.Minute, never)
+			delete(s.maxParallel, "m")
+			released, most := s.at, 0
+			done := s.run(c, 3*time.Hour, func() bool {
+				most = max(most, s.running(repo, "m"))
+				return s.unfinished(repo) == 0
+			})
+			// a poll of 2 minutes makes a spare every other cycle, so the first jobs end while the pool fills
+			if took := s.at.Sub(released); !done || took > 55*time.Minute || most < 7 {
+				t.Errorf("24 jobs took %s with at most %d at once, want at most 55m and 7 or more", took, most)
+			}
+		})
+	}
+}
+
+// refusedRemovals is a GitHub that removes no runner: they turn busy just before, or the call fails.
+type refusedRemovals struct {
+	*sim
+	err error
+}
+
+func (r refusedRemovals) DeleteRunner(context.Context, reconcile.Scope, int64) error { return r.err }
+
+func TestARemovalThatDoesNotHappenMakesNoRoomForANewRunner(t *testing.T) {
+	for _, refusal := range []error{ghapp.ErrBusy, errTest} {
+		t.Run(refusal.Error(), func(t *testing.T) {
+			s := newSim(t)
+			s.maxParallel["m"] = 3
+			s.queue(repo, "m", 12, 30*time.Minute)
+			c := s.controller()
+			s.run(c, 2*time.Minute, never)
+			s.queue(other, "", 4, time.Minute)
+			s.at = s.at.Add(3 * time.Minute)
+			c.gh = refusedRemovals{s, refusal}
+			_ = c.Cycle(context.Background()) // fails when the call fails
+			if len(s.runners) != 8 || c.Status().Services != 8 {
+				t.Errorf("%d services and %d in the status, want the pool full at 8", len(s.runners), c.Status().Services)
+			}
+			c.gh = s
+			s.run(c, 30*time.Second, never)
+			if s.created[other.Key()] != 4 || len(s.runners) != 8 {
+				t.Errorf("%d runners for the other scope and %d services once removals work, want 4 and 8", s.created[other.Key()], len(s.runners))
+			}
+		})
+	}
+}
+
+// Railway may keep a finished container it could not delete; that must not take a place for good.
+func TestAFinishedContainerThatCannotBeDeletedTakesNoPlace(t *testing.T) {
+	gh := &fakeGH{jobs: map[string][]ghapp.Job{repo.Key(): {job(1, "railway", now)}}}
+	rw := &fakeRW{deleteErr: errTest, services: []reconcile.Service{{ID: "s", Name: "rr-" + repo.Hash() + "-a", ScopeHash: repo.Hash(), CreatedAt: now.Add(-time.Hour), Exited: true}}}
+	c := newC(gh, rw)
+	c.cfg.Pools[0].MaxRunners = 1
+	_ = c.Cycle(context.Background())
+	if len(rw.created) != 1 {
+		t.Errorf("%d runners made, want 1", len(rw.created))
+	}
+}
+
+func TestTheCycleLineNamesTheScopesHeldBack(t *testing.T) {
+	s := newSim(t)
+	s.maxParallel["m"] = 0
+	s.queue(repo, "m", 3, time.Minute)
+	c := s.controller()
+	var buf bytes.Buffer
+	c.cfg.Log = slog.New(slog.NewTextHandler(&buf, nil))
+	s.run(c, 90*time.Second, never)
+	if !strings.Contains(buf.String(), "held_back=[]") || strings.Contains(buf.String(), "held_back=\"[railway") {
+		t.Errorf("a hold is named before the idle limit:\n%s", buf.String())
+	}
+	s.run(c, 3*time.Minute, never)
+	buf.Reset()
+	s.run(c, s.poll, never)
+	if want := "held_back=\"[railway " + repo.Key() + "]\""; !strings.Contains(buf.String(), want) {
+		t.Errorf("no %s in:\n%s", want, buf.String())
 	}
 }
 

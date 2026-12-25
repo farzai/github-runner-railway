@@ -238,7 +238,7 @@ func (c *Controller) Cycle(ctx context.Context) (err error) {
 	defer func() {
 		c.cfg.Log.Info("cycle", "duration", time.Since(began).Round(time.Millisecond).String(), "github_calls", calls(c.gh)-ghBefore,
 			"railway_calls", calls(c.rw)-rwBefore, "created", created, "reaped", reaped, "unlisted", gap.jobs,
-			"unlisted_read_failed", gap.readFailed, "failed", err != nil)
+			"unlisted_read_failed", gap.readFailed, "held_back", c.heldBack(), "failed", err != nil)
 	}()
 	rd := c.readScopes(ctx)
 	c.markIdle(now, rd.runners)
@@ -262,6 +262,19 @@ func (c *Controller) Cycle(ctx context.Context) (err error) {
 	c.warnLowLimits()
 	c.record(now, errs, sum.services, sum.queued, gap)
 	return errors.Join(errs...)
+}
+
+// heldBack names each pool and scope whose old queued jobs count as held back.
+func (c *Controller) heldBack() []string {
+	var out []string
+	for _, p := range c.cfg.Pools {
+		for _, s := range p.Scopes {
+			if _, ok := c.held[p.Prefix][s.Key()]; ok {
+				out = append(out, p.Label+" "+s.Key())
+			}
+		}
+	}
+	return out
 }
 
 // markIdle stamps each idle runner with when it was first seen idle, which starts once it is online,
@@ -332,18 +345,12 @@ func (c *Controller) cyclePool(ctx context.Context, now time.Time, p reconcile.P
 			IdleTTL: c.cfg.IdleTTL, MaxAge: c.cfg.MaxAge, Scopes: readable},
 	})
 	c.held[p.Prefix] = plan.Held
-	for _, r := range plan.Reap {
-		deleted, err := c.reap(ctx, r)
-		if err != nil {
-			o.errs = append(o.errs, err)
-			continue
-		}
-		if deleted {
-			o.reaped++
-		}
-	}
+	left := len(mine) - c.reapAll(ctx, plan.Reap, &o)
 	createdBy := map[string]int{}
 	for _, cr := range plan.Create {
+		if left+o.created >= p.MaxRunners {
+			break // the plan counted on a removal that did not happen
+		}
 		if err := c.create(ctx, p, scopeByKey(readable, cr.Scope)); err != nil {
 			o.errs = append(o.errs, err)
 			continue
@@ -353,8 +360,27 @@ func (c *Controller) cyclePool(ctx context.Context, now time.Time, p reconcile.P
 		o.created++
 	}
 	c.alertLate(now, p, jobs, mine, rd.runners, createdBy)
-	o.services = len(mine) + len(plan.Create) - len(plan.Reap)
+	o.services = left + o.created
 	return o
+}
+
+// reapAll applies the removals and returns how many places they free. A runner that turned busy or could
+// not be removed keeps its place; a finished container that Railway did not delete runs nothing and has none.
+func (c *Controller) reapAll(ctx context.Context, reaps []reconcile.Reap, o *poolOutcome) int {
+	freed := 0
+	for _, r := range reaps {
+		deleted, err := c.reap(ctx, r)
+		if err != nil {
+			o.errs = append(o.errs, err)
+		}
+		if deleted {
+			o.reaped++
+		}
+		if deleted || r.RunnerID == 0 {
+			freed++
+		}
+	}
+	return freed
 }
 
 // poolJobs are the pool's scopes that could be read this cycle, and in each the jobs that ask for

@@ -33,7 +33,10 @@ It is meant for **private repositories** of one owner or team. Read [Limits](#li
   scope keeps one idle runner for the next job let through, its other runners go once they pass the
   limit, and the room under `MAX_RUNNERS` is free for other scopes. Jobs queued more recently still
   count one runner each. When the spare runners are taken one after another and none is seen idle, the
-  allowance doubles (2, 4, 8) until it covers the queue. This is kept in memory, so after a restart the
+  allowance doubles (2, 4, 8) until it covers the queue. A runner idle for five times the limit is
+  replaced, in case it is one GitHub never gives a job. The `held_back` field of the `cycle` log line
+  names these scopes. Each spare counts toward `MAX_RUNNERS`, so with as many held-back scopes as places
+  the others still wait. This is kept in memory, so after a restart the
   controller learns it again.
 
 | Path | What |
@@ -340,7 +343,7 @@ pin a version (or a digest, `image@sha256:...`) so a runner never changes under 
 | `/healthz` `"error": true` | the last cycle failed; the `cycle failed` log line says why (often a GitHub or Railway API error, which the next cycle retries) |
 | A job stays queued, and its run is missing from `GET /repos/{repo}/actions/runs?status=queued` | GitHub's status filter sometimes leaves a queued run out. Each cycle also reads the 20 newest runs without the filter and serves their queued jobs (`unlisted_jobs` on `/healthz`, a warn line per job). A run pushed out of the 20 newest is never found that way: cancel it and re-run it |
 | A job stays queued | the job's labels must all be among `self-hosted`, `linux`, `x64` and your label; its repository must be in `RUNNER_SCOPES` and the App installed on it; `MAX_RUNNERS` may be reached |
-| How often cycles run, and what they cost | every cycle logs one `cycle` line: `duration`, `github_calls`, `railway_calls`, `created`, `reaped`, `failed` |
+| How often cycles run, and what they cost | every cycle logs one `cycle` line: `duration`, `github_calls`, `railway_calls`, `created`, `reaped`, `held_back` (the scopes whose old queued jobs count as held back), `failed` |
 | Runner services pile up | each should go about a minute after its job ends ("runner gone" in the log); check the Railway token can delete services |
 | `docker: command not found` | expected: see Limits |
 
