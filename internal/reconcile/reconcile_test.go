@@ -28,7 +28,21 @@ func plan(in Input) Plan {
 		in.Params = params()
 	}
 	in.Now = now
-	return Make(in)
+	return Make(idleSinceMade(in))
+}
+
+// idleSinceMade fills in, for a runner a test gave no IdleSince, the time its service was made.
+func idleSinceMade(in Input) Input {
+	for _, rs := range in.Runners {
+		for i := range rs {
+			for _, sv := range in.Services {
+				if sv.Name == rs[i].Name && rs[i].IdleSince.IsZero() {
+					rs[i].IdleSince = sv.CreatedAt
+				}
+			}
+		}
+	}
+	return in
 }
 
 func createsFor(p Plan, s Scope) int {

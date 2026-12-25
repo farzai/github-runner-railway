@@ -59,6 +59,8 @@ type Runner struct {
 	Name    string
 	Busy    bool
 	Offline bool // registered but not connected: a JIT runner is offline until its container starts
+
+	IdleSince time.Time // when an idle runner (online, not busy) was first seen so
 }
 
 // RegisterLag is how long a new runner may take to show in GitHub's list after its JIT config was
@@ -70,7 +72,7 @@ type Params struct {
 	MaxRunners        int
 	MaxCreatePerCycle int
 	StartupGrace      time.Duration // how long a service may take to register
-	IdleTTL           time.Duration // how long a surplus idle runner is kept
+	IdleTTL           time.Duration // how long a surplus idle runner is kept, and how long one waits before it shows jobs are held back
 	MaxAge            time.Duration // the job timeout plus a margin
 	Scopes            []Scope
 }
@@ -80,8 +82,43 @@ type Input struct {
 	Now      time.Time
 	Params   Params
 	Queued   map[string]int // scope key -> queued jobs wanting a runner
+	Old      map[string]int // scope key -> how many of Queued have been queued for longer than IdleTTL
 	Services []Service
 	Runners  map[string][]Runner // scope key -> registered runners
+	Held     map[string]Hold     // the Held of the last plan
+}
+
+// Hold is what is remembered of a scope whose queued jobs GitHub is holding back (max-parallel, a
+// concurrency group). GitHub lists those jobs as queued, but a runner that stayed idle for IdleTTL
+// next to jobs queued as long shows it has none to hand out. Such a scope keeps one spare runner for
+// the next job let through. When spares are taken one after another and none is ever seen idle, the
+// jobs can start again, and the allowance doubles until it covers the queue.
+type Hold struct {
+	Taken int  // spares taken in a row, none of them seen idle
+	Spare bool // the scope had a spare, idle or starting, when the last cycle ended
+}
+
+// allowance is how many idle or starting runners the held-back jobs may have.
+func (h Hold) allowance() int {
+	if h.Taken < 2 {
+		return 1
+	}
+	return 1 << (h.Taken - 1)
+}
+
+// next is the hold after a cycle that found old jobs queued past IdleTTL, idle runners, stale of them
+// idle past IdleTTL, and supply runners idle or starting. ok is false when nothing is held back.
+func (h Hold) next(held bool, old, idle, stale, supply int) (_ Hold, ok bool) {
+	switch {
+	case old == 0 || !held && stale == 0:
+		return Hold{}, false
+	case idle > 0:
+		return Hold{Spare: true}, true
+	case supply == 0 && h.Spare && h.allowance() < old:
+		h.Taken++
+	}
+	h.Spare = supply > 0
+	return h, true
 }
 
 // Create asks for one more runner service in a scope.
@@ -100,18 +137,22 @@ type Reap struct {
 type Plan struct {
 	Create []Create
 	Reap   []Reap
+	Held   map[string]Hold // scope key -> its hold, for the next cycle's Input; a scope not in Params keeps its own
 }
 
 // Make is the plan for one cycle.
 //
 // A service is supply for its scope while it is starting (not listed yet, inside RegisterLag, or one that is still
 // offline, inside the startup grace) or idle (registered, online, not busy). A busy runner is never touched, except past MaxAge,
-// and a service whose container ended or whose runner GitHub no longer lists is dead and goes. An idle
-// runner beyond the demand goes once it is older than IdleTTL, oldest first. New services
-// are created for the jobs supply does not cover, up to MaxRunners in all and
-// MaxCreatePerCycle in a cycle, one scope at a time in turn so none starves.
+// and a service whose container ended or whose runner GitHub no longer lists is dead and goes. The demand
+// is the queued jobs, but for those held back (see Hold). An idle runner beyond the demand goes once it has
+// been idle for longer than IdleTTL, oldest first. New services are created for the demand supply does not
+// cover, up to MaxRunners in all and MaxCreatePerCycle in a cycle, one scope at a time in turn so none starves.
 func Make(in Input) Plan {
-	var p Plan
+	p := Plan{Held: map[string]Hold{}}
+	for key, h := range in.Held {
+		p.Held[key] = h
+	}
 	known := map[string]Scope{}
 	for _, s := range in.Params.Scopes {
 		known[s.Hash()] = s
@@ -172,27 +213,29 @@ func Make(in Input) Plan {
 			idles[key] = append(idles[key], idle{sv, *runner})
 		}
 	}
+	need := map[string]int{}
 	for _, sc := range in.Params.Scopes {
 		key := sc.Key()
-		surplus := supply[key] - in.Queued[key]
 		list := idles[key]
+		stale := 0
+		for _, c := range list {
+			if in.idleTooLong(c.runner) {
+				stale++
+			}
+		}
+		need[key] = p.demand(in, key, len(list), stale, supply[key]) - supply[key]
+		surplus := -need[key]
 		sort.Slice(list, func(i, j int) bool { return list[i].svc.CreatedAt.Before(list[j].svc.CreatedAt) })
 		for _, c := range list {
 			if surplus <= 0 {
 				break
 			}
-			if in.Now.Sub(c.svc.CreatedAt) <= in.Params.IdleTTL {
+			if !in.idleTooLong(c.runner) {
 				continue
 			}
 			p.Reap = append(p.Reap, Reap{Service: c.svc, Scope: key, RunnerID: c.runner.ID, Reason: "idle beyond demand"})
 			surplus--
 			alive--
-		}
-	}
-	need := map[string]int{}
-	for _, sc := range in.Params.Scopes {
-		if n := in.Queued[sc.Key()] - supply[sc.Key()]; n > 0 {
-			need[sc.Key()] = n
 		}
 	}
 	room := in.Params.MaxRunners - alive
@@ -214,4 +257,20 @@ func Make(in Input) Plan {
 		}
 	}
 	return p
+}
+
+func (in Input) idleTooLong(r Runner) bool { return in.Now.Sub(r.IdleSince) > in.Params.IdleTTL }
+
+// demand is how many idle or starting runners the scope should have, and moves its hold on: one per
+// queued job, but only the hold's allowance for the jobs that have waited long enough to count as held back.
+func (p *Plan) demand(in Input, key string, idle, stale, supply int) int {
+	old := in.Old[key]
+	last, held := in.Held[key]
+	h, held := last.next(held, old, idle, stale, supply)
+	if !held {
+		delete(p.Held, key)
+		return in.Queued[key]
+	}
+	p.Held[key] = h
+	return in.Queued[key] - old + min(old, h.allowance())
 }

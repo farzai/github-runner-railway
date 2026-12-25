@@ -57,6 +57,7 @@ func TestAKeptBusyRunnerIsNotCountedAsReaped(t *testing.T) {
 	rw := &fakeRW{services: []reconcile.Service{{ID: "s1", Name: "rr-" + repo.Hash() + "-aaaaaa", ScopeHash: repo.Hash(), CreatedAt: now.Add(-time.Hour)}}}
 	var buf bytes.Buffer
 	c := newC(gh, rw)
+	cycleBefore(t, c, 5*time.Minute)
 	c.cfg.Log = slog.New(slog.NewTextHandler(&buf, nil))
 	_ = c.Cycle(context.Background())
 	if !strings.Contains(buf.String(), "runner turned busy; kept") {

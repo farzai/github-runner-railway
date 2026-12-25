@@ -1,0 +1,113 @@
+package reconcile
+
+import (
+	"testing"
+	"time"
+)
+
+// heldInput is a scope with queued jobs, all of them old, and n online idle runners first seen idle
+// `idle` ago on services made an hour ago.
+func heldInput(queued, n int, idle time.Duration) Input {
+	in := Input{Queued: map[string]int{org.Key(): queued}, Old: map[string]int{org.Key(): queued}, Runners: map[string][]Runner{}}
+	for i := 0; i < n; i++ {
+		name := "rr-" + string(rune('a'+i))
+		in.Services = append(in.Services, svc(name, org, time.Hour-time.Duration(i)*time.Minute))
+		in.Runners[org.Key()] = append(in.Runners[org.Key()], Runner{ID: int64(i + 1), Name: name, IdleSince: now.Add(-idle)})
+	}
+	return in
+}
+
+func TestAHeldBackScopeKeepsOneSpareAndAsksForNoMore(t *testing.T) {
+	p := plan(heldInput(9, 5, 3*time.Minute))
+	if len(p.Reap) != 4 || len(p.Create) != 0 {
+		t.Fatalf("reaps %d creates %d, want 4 and 0", len(p.Reap), len(p.Create))
+	}
+	if _, gone := reaped(p, "rr-e"); gone {
+		t.Error("the newest runner is the one to keep")
+	}
+	if h, ok := p.Held[org.Key()]; !ok || h != (Hold{Spare: true}) {
+		t.Errorf("hold %+v ok=%v, want one with its spare", h, ok)
+	}
+}
+
+func TestIdleTimeAtTheLimitIsNotPastIt(t *testing.T) {
+	p := plan(heldInput(9, 5, 2*time.Minute))
+	if _, held := p.Held[org.Key()]; held || len(p.Reap) != 0 || createsFor(p, org) != 4 {
+		t.Errorf("plan %+v, want no hold, no reap and 4 creates for the 9 jobs 5 runners do not cover", p)
+	}
+}
+
+func TestNewJobsNextToAnIdleRunnerCountInFull(t *testing.T) {
+	in := heldInput(4, 1, 3*time.Minute)
+	in.Old = nil
+	p := plan(in)
+	if _, held := p.Held[org.Key()]; held || createsFor(p, org) != 3 {
+		t.Errorf("creates %d held %v, want 3 and no hold: the jobs have not waited as long as the runner", createsFor(p, org), held)
+	}
+	in = heldInput(6, 1, 3*time.Minute)
+	in.Old[org.Key()] = 4
+	if got := createsFor(plan(in), org); got != 2 {
+		t.Errorf("creates %d, want 2: one runner per new job and one spare for the old", got)
+	}
+}
+
+// Each step is one cycle of a held scope with 9 old jobs.
+func TestTheAllowanceGrowsOnlyWhenSparesAreTakenInARow(t *testing.T) {
+	busy := func(in Input) Input {
+		in.Runners[org.Key()][0].Busy = true
+		return in
+	}
+	starting := func(in Input) Input {
+		in.Runners[org.Key()][0].Offline = true
+		in.Services[0].CreatedAt = now.Add(-time.Second)
+		return in
+	}
+	gone, up := heldInput(9, 0, 0), heldInput(9, 1, time.Second)
+	for _, tc := range []struct {
+		name    string
+		in      Input
+		last    Hold
+		want    Hold
+		creates int
+	}{
+		{"first spare taken", busy(heldInput(9, 1, 0)), Hold{Spare: true}, Hold{Taken: 1}, 1},
+		{"second in a row", gone, Hold{Taken: 1, Spare: true}, Hold{Taken: 2}, 2},
+		{"third in a row", gone, Hold{Taken: 2, Spare: true}, Hold{Taken: 3}, 4},
+		{"the allowance covers the queue", gone, Hold{Taken: 5, Spare: true}, Hold{Taken: 5}, 9},
+		{"no spare was there to take", gone, Hold{Taken: 1}, Hold{Taken: 1}, 1},
+		{"a spare still starting", starting(heldInput(9, 1, 0)), Hold{Taken: 1}, Hold{Taken: 1, Spare: true}, 0},
+		{"a spare seen idle", up, Hold{Taken: 3, Spare: true}, Hold{Spare: true}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.in.Params = params()
+			tc.in.Params.MaxCreatePerCycle, tc.in.Params.MaxRunners = 20, 20
+			tc.in.Held = map[string]Hold{org.Key(): tc.last}
+			p := plan(tc.in)
+			if p.Held[org.Key()] != tc.want || createsFor(p, org) != tc.creates {
+				t.Errorf("hold %+v creates %d, want %+v and %d", p.Held[org.Key()], createsFor(p, org), tc.want, tc.creates)
+			}
+		})
+	}
+}
+
+func TestAnAllowanceEqualToTheQueueDoesNotGrow(t *testing.T) {
+	in := heldInput(4, 0, 0)
+	in.Held = map[string]Hold{org.Key(): {Taken: 3, Spare: true}} // an allowance of 4
+	if h := plan(in).Held[org.Key()]; h.Taken != 3 {
+		t.Errorf("hold %+v, want it to stay at 3", h)
+	}
+}
+
+func TestAHoldEndsWithItsOldJobsAndAnUnreadScopeKeepsIts(t *testing.T) {
+	last := map[string]Hold{org.Key(): {Taken: 1}, "repo:acme/unread": {Taken: 2, Spare: true}}
+	p := plan(Input{Queued: map[string]int{org.Key(): 3}, Held: last})
+	if _, held := p.Held[org.Key()]; held || createsFor(p, org) != 3 {
+		t.Errorf("creates %d held %v, want 3 for the new jobs and the hold gone", createsFor(p, org), held)
+	}
+	if p.Held["repo:acme/unread"] != (Hold{Taken: 2, Spare: true}) {
+		t.Errorf("held %v: a scope that could not be read keeps its hold", p.Held)
+	}
+	if len(last) != 2 {
+		t.Error("Make changed its input")
+	}
+}

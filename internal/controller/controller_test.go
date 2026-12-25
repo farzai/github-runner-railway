@@ -135,6 +135,16 @@ func newC(gh *fakeGH, rw *fakeRW) *Controller {
 	return c
 }
 
+// cycleBefore runs a cycle d ago, so the runners idle in it have been idle for d at now.
+func cycleBefore(t *testing.T, c *Controller, d time.Duration) {
+	t.Helper()
+	c.now = func() time.Time { return now.Add(-d) }
+	if err := c.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	c.now = func() time.Time { return now }
+}
+
 func TestACycleCreatesARunnerServiceWithItsJITConfigForEachQueuedJob(t *testing.T) {
 	gh := &fakeGH{jobs: map[string][]ghapp.Job{repo.Key(): {{ID: 1, Repo: "acme/app", CreatedAt: now}, {ID: 2, Repo: "acme/app", CreatedAt: now}}}}
 	rw := &fakeRW{}
@@ -199,7 +209,9 @@ func TestAReapDeletesTheRunnerFirstAndSkipsTheServiceWhenTheRunnerIsBusy(t *test
 		busy:    map[int64]bool{6: true}, // picked up a job between the listing and the delete
 	}
 	rw := &fakeRW{services: []reconcile.Service{idle, race}}
-	if err := newC(gh, rw).Cycle(context.Background()); err != nil {
+	c := newC(gh, rw)
+	cycleBefore(t, c, 5*time.Minute)
+	if err := c.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if len(rw.deleted) != 1 || rw.deleted[0] != "s-idle" {

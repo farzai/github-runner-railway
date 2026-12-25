@@ -1,6 +1,7 @@
 // Package controller runs the loop: look at GitHub and Railway, ask reconcile for a plan,
-// apply it. GitHub and Railway are the truth, read afresh each cycle; nothing is remembered
-// between cycles except which late jobs were already alerted.
+// apply it. GitHub and Railway are the truth, read afresh each cycle. Besides what the alerts need,
+// two things are remembered between cycles, and a restart only learns them again: since when each
+// runner has been idle, and which scopes have jobs GitHub holds back.
 package controller
 
 import (
@@ -65,6 +66,9 @@ type Controller struct {
 	alerted map[int64]string       // job id -> scope key
 	status  atomic.Pointer[Status] // the last cycle's outcome, replaced whole and never changed after
 
+	idleSince map[string]map[string]time.Time      // scope key -> runner name -> when it was first seen idle
+	held      map[string]map[string]reconcile.Hold // pool prefix -> the Held of its last plan
+
 	failures    int                  // failed cycles in a row
 	lastSuccess time.Time            // the end of the last cycle with no error
 	scopeFails  map[string]int       // scope key -> cycles in a row it could not be read, a 404 aside
@@ -115,6 +119,7 @@ func New(cfg Config, gh GH, rw RW) *Controller {
 		cfg.FailAlertAfter = 3
 	}
 	return &Controller{cfg: cfg, scopes: distinctScopes(cfg.Pools), gh: gh, rw: rw, now: time.Now, wake: make(chan struct{}, 1), alerted: map[int64]string{},
+		idleSince: map[string]map[string]time.Time{}, held: map[string]map[string]reconcile.Hold{},
 		scopeFails: map[string]int{}, missing: map[string]int{}, goneAlerted: map[string]bool{}, lowWarn: map[string]time.Time{}}
 }
 
@@ -236,6 +241,7 @@ func (c *Controller) Cycle(ctx context.Context) (err error) {
 			"unlisted_read_failed", gap.readFailed, "failed", err != nil)
 	}()
 	rd := c.readScopes(ctx)
+	c.markIdle(now, rd.runners)
 	gap = unlistedGap{jobs: c.warnUnlisted(rd.jobs), readFailed: rd.unlistedReadFailed}
 	errs := rd.errs
 	all, err := c.rw.List(ctx)
@@ -256,6 +262,25 @@ func (c *Controller) Cycle(ctx context.Context) (err error) {
 	c.warnLowLimits()
 	c.record(now, errs, sum.services, sum.queued, gap)
 	return errors.Join(errs...)
+}
+
+// markIdle stamps each idle runner with when it was first seen idle, which starts once it is online,
+// so a slow start is not idle time. A scope that could not be read keeps its marks.
+func (c *Controller) markIdle(now time.Time, runners map[string][]reconcile.Runner) {
+	for key, rs := range runners {
+		seen := map[string]time.Time{}
+		for i, r := range rs {
+			if r.Busy || r.Offline {
+				continue
+			}
+			since, ok := c.idleSince[key][r.Name]
+			if !ok {
+				since = now
+			}
+			rs[i].IdleSince, seen[r.Name] = since, since
+		}
+		c.idleSince[key] = seen
+	}
 }
 
 // lookable drops the services of a configured scope that could not be read this cycle: a guess about
@@ -302,10 +327,11 @@ func (c *Controller) cyclePool(ctx context.Context, now time.Time, p reconcile.P
 		o.queued += n
 	}
 	plan := reconcile.Make(reconcile.Input{
-		Now: now, Queued: queued, Services: mine, Runners: rd.runners,
+		Now: now, Queued: queued, Old: queuedLongerThan(c.cfg.IdleTTL, now, jobs), Services: mine, Runners: rd.runners, Held: c.held[p.Prefix],
 		Params: reconcile.Params{MaxRunners: p.MaxRunners, MaxCreatePerCycle: c.cfg.MaxCreatePerCycle, StartupGrace: c.cfg.StartupGrace,
 			IdleTTL: c.cfg.IdleTTL, MaxAge: c.cfg.MaxAge, Scopes: readable},
 	})
+	c.held[p.Prefix] = plan.Held
 	for _, r := range plan.Reap {
 		deleted, err := c.reap(ctx, r)
 		if err != nil {
@@ -323,6 +349,10 @@ func (c *Controller) cyclePool(ctx context.Context, now time.Time, p reconcile.P
 			continue
 		}
 		createdBy[cr.Scope]++
+		if h, ok := plan.Held[cr.Scope]; ok {
+			h.Spare = true
+			plan.Held[cr.Scope] = h
+		}
 		o.created++
 	}
 	c.alertLate(now, p, jobs, mine, rd.runners, createdBy)
@@ -350,6 +380,19 @@ func poolJobs(p reconcile.Pool, rd scopeReads) ([]reconcile.Scope, map[string][]
 		jobs[s.Key()], queued[s.Key()] = js, len(js)
 	}
 	return readable, jobs, queued
+}
+
+// queuedLongerThan counts each scope's jobs queued for longer than d; one with no known time is not.
+func queuedLongerThan(d time.Duration, now time.Time, jobs map[string][]ghapp.Job) map[string]int {
+	n := map[string]int{}
+	for key, js := range jobs {
+		for _, j := range js {
+			if !j.CreatedAt.IsZero() && now.Sub(j.CreatedAt) > d {
+				n[key]++
+			}
+		}
+	}
+	return n
 }
 
 // scopeReads is what reading every scope in a cycle found.
