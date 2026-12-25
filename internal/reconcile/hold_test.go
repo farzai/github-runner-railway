@@ -111,3 +111,15 @@ func TestAHoldEndsWithItsOldJobsAndAnUnreadScopeKeepsIts(t *testing.T) {
 		t.Error("Make changed its input")
 	}
 }
+
+func TestOnlyARunnerThatWasMadeIsASpareOfItsHeldScope(t *testing.T) {
+	p := Plan{Held: map[string]Hold{org.Key(): {Taken: 1}}}
+	p.Made(repo.Key())
+	if len(p.Held) != 1 || p.Held[org.Key()].Spare {
+		t.Errorf("held %v after a runner for a scope with no hold, want it unchanged", p.Held)
+	}
+	p.Made(org.Key())
+	if p.Held[org.Key()] != (Hold{Taken: 1, Spare: true}) {
+		t.Errorf("held %v, want the spare noted", p.Held)
+	}
+}

@@ -349,10 +349,7 @@ func (c *Controller) cyclePool(ctx context.Context, now time.Time, p reconcile.P
 			continue
 		}
 		createdBy[cr.Scope]++
-		if h, ok := plan.Held[cr.Scope]; ok {
-			h.Spare = true
-			plan.Held[cr.Scope] = h
-		}
+		plan.Made(cr.Scope)
 		o.created++
 	}
 	c.alertLate(now, p, jobs, mine, rd.runners, createdBy)

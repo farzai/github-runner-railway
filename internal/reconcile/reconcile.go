@@ -141,6 +141,15 @@ type Plan struct {
 	Held   map[string]Hold // scope key -> its hold, for the next cycle's Input; a scope not in Params keeps its own
 }
 
+// Made notes that a planned create went through, so a held scope has a spare to be taken; one that
+// failed must not count as taken in the next cycle.
+func (p Plan) Made(scope string) {
+	if h, ok := p.Held[scope]; ok {
+		h.Spare = true
+		p.Held[scope] = h
+	}
+}
+
 // Make is the plan for one cycle.
 //
 // A service is supply for its scope while it is starting (not listed yet, inside RegisterLag, or one that is still
