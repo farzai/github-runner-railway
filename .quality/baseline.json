@@ -1,11 +1,11 @@
 {
   "measuredOn": "main 08061db, 2026-11-21, with the commands in .quality/README.md; the full mutation run went one file at a time with .quality/mutant-tests.sh and 2 workers; coverage and the CRAP of Make remeasured 2026-12-26 for the held-back jobs change",
-  "coverage": { "lines": 91.48, "metric": "statement coverage of cmd/ and internal/ without tests, as go tool cover -func totals it" },
+  "coverage": { "lines": 91.88, "metric": "statement coverage of cmd/ and internal/ without tests, as go tool cover -func totals it" },
   "functionsMeasured": 59,
   "functionsOverCrap10": 10,
   "functionsOverCrap10List": [
     "cmd/controller/main.go main 56.0",
-    "internal/reconcile/reconcile.go Make 31.0",
+    "internal/reconcile/reconcile.go Make 30.0",
     "internal/config/config.go Load 25.0",
     "internal/ghapp/ghapp.go Client.call 19.2",
     "internal/controller/controller.go Controller.alertLate 17.0",
