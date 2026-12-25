@@ -5,6 +5,7 @@ package reconcile
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"sort"
 	"time"
 )
@@ -150,20 +151,14 @@ type Plan struct {
 // cover, up to MaxRunners in all and MaxCreatePerCycle in a cycle, one scope at a time in turn so none starves.
 func Make(in Input) Plan {
 	p := Plan{Held: map[string]Hold{}}
-	for key, h := range in.Held {
-		p.Held[key] = h
-	}
+	maps.Copy(p.Held, in.Held)
 	known := map[string]Scope{}
 	for _, s := range in.Params.Scopes {
 		known[s.Hash()] = s
 	}
 	alive := 0
 	supply := map[string]int{}
-	type idle struct {
-		svc    Service
-		runner Runner
-	}
-	idles := map[string][]idle{}
+	idles := map[string][]idleService{}
 	for _, sv := range in.Services {
 		age := in.Now.Sub(sv.CreatedAt)
 		sc, ok := known[sv.ScopeHash]
@@ -210,20 +205,14 @@ func Make(in Input) Plan {
 		default:
 			alive++
 			supply[key]++
-			idles[key] = append(idles[key], idle{sv, *runner})
+			idles[key] = append(idles[key], idleService{sv, *runner})
 		}
 	}
 	need := map[string]int{}
 	for _, sc := range in.Params.Scopes {
 		key := sc.Key()
 		list := idles[key]
-		stale := 0
-		for _, c := range list {
-			if in.idleTooLong(c.runner) {
-				stale++
-			}
-		}
-		need[key] = p.demand(in, key, len(list), stale, supply[key]) - supply[key]
+		need[key] = p.demand(in, key, list, supply[key]) - supply[key]
 		surplus := -need[key]
 		sort.Slice(list, func(i, j int) bool { return list[i].svc.CreatedAt.Before(list[j].svc.CreatedAt) })
 		for _, c := range list {
@@ -259,14 +248,26 @@ func Make(in Input) Plan {
 	return p
 }
 
+// idleService is a service whose runner is online and has no job.
+type idleService struct {
+	svc    Service
+	runner Runner
+}
+
 func (in Input) idleTooLong(r Runner) bool { return in.Now.Sub(r.IdleSince) > in.Params.IdleTTL }
 
 // demand is how many idle or starting runners the scope should have, and moves its hold on: one per
 // queued job, but only the hold's allowance for the jobs that have waited long enough to count as held back.
-func (p *Plan) demand(in Input, key string, idle, stale, supply int) int {
+func (p *Plan) demand(in Input, key string, idles []idleService, supply int) int {
+	stale := 0
+	for _, c := range idles {
+		if in.idleTooLong(c.runner) {
+			stale++
+		}
+	}
 	old := in.Old[key]
 	last, held := in.Held[key]
-	h, held := last.next(held, old, idle, stale, supply)
+	h, held := last.next(held, old, len(idles), stale, supply)
 	if !held {
 		delete(p.Held, key)
 		return in.Queued[key]
