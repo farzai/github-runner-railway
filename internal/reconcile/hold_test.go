@@ -47,6 +47,12 @@ func TestASpareIdleForFiveLimitsIsReplaced(t *testing.T) {
 	}
 }
 
+func TestASurplusRunnerAtTheIdleLimitStays(t *testing.T) {
+	if p := plan(heldInput(0, 1, 2*time.Minute)); len(p.Reap) != 0 {
+		t.Errorf("reaps %+v, want none until the limit has passed", p.Reap)
+	}
+}
+
 func TestIdleTimeAtTheLimitIsNotPastIt(t *testing.T) {
 	p := plan(heldInput(9, 5, 2*time.Minute))
 	if _, held := p.Held[org.Key()]; held || len(p.Reap) != 0 || createsFor(p, org) != 4 {

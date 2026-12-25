@@ -343,13 +343,20 @@ func TestASpareSeenIdleJustBeforeItsJobDoesNotKeepTheHold(t *testing.T) {
 	}
 }
 
-// refusedRemovals is a GitHub that removes no runner: they turn busy just before, or the call fails.
+// refusedRemovals is a GitHub that removes only the first few runners: the others turn busy just before, or
+// the call fails.
 type refusedRemovals struct {
 	*sim
-	err error
+	err     error
+	allowed int
 }
 
-func (r refusedRemovals) DeleteRunner(context.Context, reconcile.Scope, int64) error { return r.err }
+func (r *refusedRemovals) DeleteRunner(context.Context, reconcile.Scope, int64) error {
+	if r.allowed--; r.allowed >= 0 {
+		return nil
+	}
+	return r.err
+}
 
 func TestARemovalThatDoesNotHappenMakesNoRoomForANewRunner(t *testing.T) {
 	for _, refusal := range []error{ghapp.ErrBusy, errTest} {
@@ -361,10 +368,10 @@ func TestARemovalThatDoesNotHappenMakesNoRoomForANewRunner(t *testing.T) {
 			s.run(c, 2*time.Minute, never)
 			s.queue(other, "", 4, time.Minute)
 			s.at = s.at.Add(3 * time.Minute)
-			c.gh = refusedRemovals{s, refusal}
-			_ = c.Cycle(context.Background()) // fails when the call fails
-			if len(s.runners) != 8 || c.Status().Services != 8 {
-				t.Errorf("%d services and %d in the status, want the pool full at 8", len(s.runners), c.Status().Services)
+			c.gh = &refusedRemovals{s, refusal, 2} // of the 4 planned, next to 4 creates
+			_ = c.Cycle(context.Background())      // fails when the call fails
+			if len(s.runners) != 8 || c.Status().Services != 8 || s.created[other.Key()] != 2 {
+				t.Errorf("%d services, %d in the status and %d new, want the pool full at 8 with 2 new", len(s.runners), c.Status().Services, s.created[other.Key()])
 			}
 			c.gh = s
 			s.run(c, 30*time.Second, never)
