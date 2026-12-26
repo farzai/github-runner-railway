@@ -38,8 +38,9 @@ It is meant for **private repositories** of one owner or team. Read [Limits](#li
   names these scopes. Busy runners and spares all count toward `MAX_RUNNERS`, so held-back scopes can fill
   the pool even when they are fewer than its places, and another scope then waits until a job ends or a
   spare is replaced. The place this frees is offered first to a scope that is not held back and has no
-  more runners than the held-back one, wherever it is listed; otherwise scopes take turns in the order
-  of the configuration. Which scopes are held back is kept in memory, so after a restart the controller
+  more runners than the held-back one, wherever it is listed. Otherwise scopes take turns in the order
+  of the configuration, and so does a held-back scope left with no runner at all, since only a runner
+  can show that its jobs may start again. Which scopes are held back is kept in memory, so after a restart the controller
   learns it again.
 
 | Path | What |

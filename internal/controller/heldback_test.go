@@ -626,3 +626,63 @@ func TestAMatrixKeepsItsPaceNextToALongQueue(t *testing.T) {
 		})
 	}
 }
+
+// A scope left without a runner cannot show that its jobs were let go. Next to scopes with long queues,
+// which are without one too each time a job ends, it still gets its turn.
+func TestAReleasedScopeWithNoRunnerGetsItsTurnNextToLongQueues(t *testing.T) {
+	for _, places := range []int{1, 2, 8} {
+		t.Run(fmt.Sprintf("%d places", places), func(t *testing.T) {
+			s := newSim(t)
+			s.maxParallel["m"] = 0
+			s.queue(repo, "m", 6, 10*time.Minute)
+			scopes := []reconcile.Scope{repo}
+			for i := range places {
+				scopes = append(scopes, reconcile.Scope{Kind: "repo", Owner: "acme", Repo: fmt.Sprintf("long-%d", i)})
+			}
+			c := s.controllerFor(scopes...)
+			c.cfg.Pools[0].MaxRunners = places
+			s.run(c, 6*time.Minute, never)
+			for i, sc := range scopes[1:] {
+				s.queue(sc, "", 40, 10*time.Minute+time.Duration(i)*17*time.Second)
+			}
+			s.run(c, 20*time.Minute, never)
+			delete(s.maxParallel, "m")
+			if !s.run(c, 15*time.Minute, func() bool { return s.running(repo, "m") > 0 }) {
+				t.Error("no job of the released scope started within 15 minutes, though a job ends every 10")
+			}
+		})
+	}
+}
+
+// refusedScope is a GitHub that makes no runner for one scope, as when a permission is missing.
+type refusedScope struct {
+	*sim
+	key string
+}
+
+func (r *refusedScope) JITConfig(ctx context.Context, sc reconcile.Scope, name, label string) (string, int64, error) {
+	if sc.Key() == r.key {
+		return "", 0, errTest
+	}
+	return r.sim.JITConfig(ctx, sc, name, label)
+}
+
+// A scope whose creates all fail never has a runner. It must not win every turn from a held-back one.
+func TestAScopeThatGetsNoRunnerDoesNotStopAHeldBackMatrix(t *testing.T) {
+	s := newSim(t)
+	s.maxParallel["m"] = 3
+	s.queue(repo, "m", 12, 10*time.Minute)
+	c := s.controller()
+	c.gh, c.cfg.MaxCreatePerCycle = &refusedScope{s, other.Key()}, 1
+	s.run(c, 6*time.Minute, never)
+	s.queue(other, "", 20, time.Minute)
+	for end := s.at.Add(3 * time.Hour); s.at.Before(end) && s.unfinished(repo) > 0; {
+		_ = c.Cycle(context.Background()) // fails with the other scope's create
+		for range s.poll / time.Second {
+			s.tick()
+		}
+	}
+	if left := s.unfinished(repo); left > 0 {
+		t.Errorf("%d of 12 matrix jobs left after 3 hours", left)
+	}
+}

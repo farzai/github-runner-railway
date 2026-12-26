@@ -177,7 +177,7 @@ func TestAHeldBackScopeGivesUpItsTurnToAScopeWithNoMoreRunners(t *testing.T) {
 	}{
 		{"fewer runners", 1, 0, 1, 1, 0, 1},
 		{"as many runners", 1, 1, 1, 1, 0, 1},
-		{"neither has one", 0, 0, 1, 1, 0, 1},
+		{"neither has one", 0, 0, 1, 1, 1, 0},
 		{"more runners", 1, 2, 5, 1, 1, 0},
 		{"nothing queued there", 1, 0, 0, 1, 1, 0},
 		{"a place is left over", 1, 0, 1, 2, 1, 1},
@@ -198,5 +198,15 @@ func TestTwoHeldBackScopesTakeTurnsAsListed(t *testing.T) {
 	in.Held[repo.Key()] = Hold{}
 	if p := plan(in); createsFor(p, org) != 1 || createsFor(p, repo) != 0 {
 		t.Errorf("creates %v, want the place for the first listed", p.Create)
+	}
+}
+
+func TestTheFreedPlaceOfAReplacedSpareGoesToAnotherScope(t *testing.T) {
+	in := turnInput(0, 0, 1, 1)
+	in.Services = []Service{svc("rr-a", org, time.Hour)}
+	in.Runners[org.Key()] = []Runner{{ID: 1, Name: "rr-a", IdleSince: now.Add(-11 * time.Minute)}}
+	p := plan(in)
+	if _, gone := reaped(p, "rr-a"); !gone || createsFor(p, org) != 0 || createsFor(p, repo) != 1 {
+		t.Errorf("plan %+v, want the spare gone and its place for the other scope", p)
 	}
 }

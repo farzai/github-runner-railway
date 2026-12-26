@@ -228,11 +228,13 @@ func Make(in Input) Plan {
 			idles[key] = append(idles[key], idleService{sv, *runner})
 		}
 	}
-	need := map[string]int{}
+	claims := make([]*claim, 0, len(in.Params.Scopes))
 	for _, sc := range in.Params.Scopes {
 		key := sc.Key()
 		list := idles[key]
 		surplus := supply[key] - p.demand(in, key, list, supply[key])
+		_, held := p.Held[key]
+		cl := &claim{scope: key, held: held}
 		sort.Slice(list, func(i, j int) bool { return list[i].svc.CreatedAt.Before(list[j].svc.CreatedAt) })
 		for _, c := range list {
 			reason := in.idleReap(c.runner, surplus)
@@ -244,44 +246,52 @@ func Make(in Input) Plan {
 			supply[key]--
 			runners[key]--
 			alive--
+			cl.replaced = true
 		}
-		need[key] = -surplus
+		cl.need, cl.runners = -surplus, runners[key]
+		claims = append(claims, cl)
 		p.spare(key, supply[key] > 0)
 	}
-	p.offer(in.Params.Scopes, need, runners, min(in.Params.MaxRunners-alive, in.Params.MaxCreatePerCycle))
+	p.offer(claims, min(in.Params.MaxRunners-alive, in.Params.MaxCreatePerCycle))
 	return p
 }
 
-// offer hands out room places, one scope at a time in turn, to the scopes that need runners. runners is
-// how many each has, busy, idle or starting; both maps are updated with what is planned.
-func (p *Plan) offer(scopes []Scope, need, runners map[string]int, room int) {
+// claim is what one scope asks for when free places are handed out.
+type claim struct {
+	scope    string
+	need     int  // runners it wants beyond those it has
+	runners  int  // runners it has: busy, idle, starting or planned in this cycle
+	held     bool // its old queued jobs count as held back
+	replaced bool // this plan removes an idle runner of it
+}
+
+// offer hands out room places, one scope at a time in turn.
+func (p *Plan) offer(claims []*claim, room int) {
 	for made := true; made; {
 		made = false
-		for _, sc := range scopes {
-			key := sc.Key()
-			if room <= 0 || need[key] <= 0 || p.yields(key, scopes, need, runners) {
+		for _, c := range claims {
+			if room <= 0 || c.need <= 0 || c.yields(claims) {
 				continue
 			}
-			p.Create = append(p.Create, Create{Scope: key})
-			need[key]--
-			runners[key]++
+			p.Create = append(p.Create, Create{Scope: c.scope})
+			c.need--
+			c.runners++
 			room--
 			made = true
 		}
 	}
 }
 
-// yields says whether a held-back scope gives up its turn: a scope that is not held back needs a runner
-// and has no more of them. It does not wait for all the others need: a matrix that goes on counts as held
-// back too, and would lose its places one by one to a scope with a long queue.
-func (p *Plan) yields(key string, scopes []Scope, need, runners map[string]int) bool {
-	if _, held := p.Held[key]; !held {
+// yields says whether a held-back scope gives up its turn: another that is not held back needs a runner
+// and has no more of them. It is not simply served last: a matrix that goes on counts as held back too,
+// and would lose its places one by one to a scope with a long queue. Nor does a scope with no runner at
+// all yield, but for the cycle that removes its idle one: only a runner can show that its jobs may start.
+func (c *claim) yields(claims []*claim) bool {
+	if !c.held || c.runners == 0 && !c.replaced {
 		return false
 	}
-	return slices.ContainsFunc(scopes, func(other Scope) bool {
-		k := other.Key()
-		_, held := p.Held[k]
-		return !held && need[k] > 0 && runners[k] <= runners[key]
+	return slices.ContainsFunc(claims, func(o *claim) bool {
+		return !o.held && o.need > 0 && o.runners <= c.runners
 	})
 }
 
