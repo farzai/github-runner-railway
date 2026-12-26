@@ -32,12 +32,16 @@ It is meant for **private repositories** of one owner or team. Read [Limits](#li
   `IDLE_TTL_SECONDS` next to jobs queued for as long, the controller counts those jobs as held back: the
   scope keeps one idle runner for the next job let through, its other runners go once they pass the
   limit, and the room under `MAX_RUNNERS` is free for other scopes. Jobs queued more recently still
-  count one runner each. When the spare runners are taken one after another and none is seen idle, the
-  allowance doubles (2, 4, 8) until it covers the queue. A runner idle for five times the limit is
+  count one runner each. When the spare runners are taken one after another and none stays idle past the
+  limit, the allowance doubles (2, 4, 8) until it covers the queue. A runner idle for five times the limit is
   replaced, in case it is one GitHub never gives a job. The `held_back` field of the `cycle` log line
-  names these scopes. Each spare counts toward `MAX_RUNNERS`, so with as many held-back scopes as places
-  the others still wait. This is kept in memory, so after a restart the
-  controller learns it again.
+  names these scopes. Busy runners and spares all count toward `MAX_RUNNERS`, so held-back scopes can fill
+  the pool even when they are fewer than its places, and another scope then waits until a job ends or a
+  spare is replaced. The place this frees is offered first to a scope that is not held back and has no
+  more runners than the held-back one, wherever it is listed. Otherwise scopes take turns in the order
+  of the configuration, and so does a held-back scope left with no runner at all, since only a runner
+  can show that its jobs may start again. Which scopes are held back is kept in memory, so after a
+  restart the controller learns it again.
 
 | Path | What |
 | --- | --- |

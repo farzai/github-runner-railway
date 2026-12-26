@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -181,9 +182,12 @@ func (s *sim) Delete(_ context.Context, id string) error {
 	return nil
 }
 
-func (s *sim) controller() *Controller {
+func (s *sim) controller() *Controller { return s.controllerFor(repo, other) }
+
+// controllerFor is a controller with one pool of 8 places for the scopes, in that order.
+func (s *sim) controllerFor(scopes ...reconcile.Scope) *Controller {
 	c := New(Config{
-		Pools:             []reconcile.Pool{{Label: "railway", Image: "img", Prefix: "rr-", MaxRunners: 8, Scopes: []reconcile.Scope{repo, other}}},
+		Pools:             []reconcile.Pool{{Label: "railway", Image: "img", Prefix: "rr-", MaxRunners: 8, Scopes: scopes}},
 		MaxCreatePerCycle: 4,
 		StartupGrace:      5 * time.Minute, IdleTTL: 2 * time.Minute, MaxAge: 6 * time.Hour, AlertAfter: 6 * time.Hour,
 		Log: slog.New(slog.DiscardHandler),
@@ -552,5 +556,133 @@ func TestJobsQueuedExactlyTheLimitOrWithNoKnownTimeAreNotOld(t *testing.T) {
 	}})
 	if got[repo.Key()] != 1 {
 		t.Errorf("%d old jobs, want 1", got[repo.Key()])
+	}
+}
+
+// fifthScopeWait is how long a scope with one new job waits for its runner when it is listed at that
+// place among n scopes, each with a matrix whose limit is maxParallel.
+func fifthScopeWait(t *testing.T, n, maxParallel, at int, length time.Duration) time.Duration {
+	s := newSim(t)
+	var scopes []reconcile.Scope
+	for i := range n {
+		sc := reconcile.Scope{Kind: "repo", Owner: "acme", Repo: fmt.Sprintf("held-%d", i)}
+		s.maxParallel[sc.Repo] = maxParallel
+		s.queue(sc, sc.Repo, 12, length)
+		scopes = append(scopes, sc)
+	}
+	c := s.controllerFor(slices.Insert(scopes, at, other)...)
+	s.run(c, 5*time.Minute, never)
+	if len(s.runners) != 8 {
+		t.Fatalf("%d services, want the pool full", len(s.runners))
+	}
+	s.queue(other, "", 1, time.Minute)
+	queued := s.at
+	if !s.run(c, 30*time.Minute, func() bool { return s.created[other.Key()] == 1 }) {
+		t.Fatalf("listed at %d, no runner within 30 minutes", at)
+	}
+	return s.at.Sub(queued)
+}
+
+// Issue #71: the spares of four scopes at max-parallel 1 are replaced after five idle limits, and the
+// places went back to them, so a fifth scope waited for hours when it was listed last.
+func TestAScopeGetsItsRunnerAsSoonWhereverItIsListed(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		n, maxParallel int
+		length         time.Duration
+	}{
+		{"four at max-parallel 1", 4, 1, 30 * time.Minute},
+		{"four at max-parallel 1 with short jobs", 4, 1, 5 * time.Minute},
+		{"eight held back whole", 8, 0, 30 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := fifthScopeWait(t, tc.n, tc.maxParallel, 0, tc.length)
+			if first > 10*time.Minute {
+				t.Errorf("listed first it waited %s, want at most the five idle limits", first)
+			}
+			for at := 1; at <= tc.n; at++ {
+				if got := fifthScopeWait(t, tc.n, tc.maxParallel, at, tc.length); got != first {
+					t.Errorf("listed at %d it waited %s, want %s as when it is first", at, got, first)
+				}
+			}
+		})
+	}
+}
+
+// A matrix that goes on still counts as held back. It must not lose its places one by one to a scope
+// with a long queue: it takes 4 hours when held-back scopes only get what the others leave.
+func TestAMatrixKeepsItsPaceNextToALongQueue(t *testing.T) {
+	for _, scopes := range [][]reconcile.Scope{{repo, other}, {other, repo}} {
+		t.Run(scopes[0].Key()+" first", func(t *testing.T) {
+			s := newSim(t)
+			s.maxParallel["m"] = 3
+			s.queue(repo, "m", 12, 10*time.Minute)
+			c := s.controllerFor(scopes...)
+			s.run(c, 6*time.Minute, never)
+			s.queue(other, "", 120, 13*time.Minute)
+			if !s.run(c, time.Hour, func() bool { return s.unfinished(repo) == 0 }) {
+				t.Errorf("%d of 12 matrix jobs left after an hour next to the queue", s.unfinished(repo))
+			}
+		})
+	}
+}
+
+// A scope left without a runner cannot show that its jobs were let go. Next to scopes with long queues,
+// which are without one too each time a job ends, it still gets its turn.
+func TestAReleasedScopeWithNoRunnerGetsItsTurnNextToLongQueues(t *testing.T) {
+	for _, places := range []int{1, 2, 8} {
+		t.Run(fmt.Sprintf("%d places", places), func(t *testing.T) {
+			s := newSim(t)
+			s.maxParallel["m"] = 0
+			s.queue(repo, "m", 6, 10*time.Minute)
+			scopes := []reconcile.Scope{repo}
+			for i := range places {
+				scopes = append(scopes, reconcile.Scope{Kind: "repo", Owner: "acme", Repo: fmt.Sprintf("long-%d", i)})
+			}
+			c := s.controllerFor(scopes...)
+			c.cfg.Pools[0].MaxRunners = places
+			s.run(c, 6*time.Minute, never)
+			for i, sc := range scopes[1:] {
+				s.queue(sc, "", 40, 10*time.Minute+time.Duration(i)*17*time.Second)
+			}
+			s.run(c, 20*time.Minute, never)
+			delete(s.maxParallel, "m")
+			if !s.run(c, 15*time.Minute, func() bool { return s.running(repo, "m") > 0 }) {
+				t.Error("no job of the released scope started within 15 minutes, though a job ends every 10")
+			}
+		})
+	}
+}
+
+// refusedScope is a GitHub that makes no runner for one scope, as when a permission is missing.
+type refusedScope struct {
+	*sim
+	key string
+}
+
+func (r *refusedScope) JITConfig(ctx context.Context, sc reconcile.Scope, name, label string) (string, int64, error) {
+	if sc.Key() == r.key {
+		return "", 0, errTest
+	}
+	return r.sim.JITConfig(ctx, sc, name, label)
+}
+
+// A scope whose creates all fail never has a runner. It must not win every turn from a held-back one.
+func TestAScopeThatGetsNoRunnerDoesNotStopAHeldBackMatrix(t *testing.T) {
+	s := newSim(t)
+	s.maxParallel["m"] = 3
+	s.queue(repo, "m", 12, 10*time.Minute)
+	c := s.controller()
+	c.gh, c.cfg.MaxCreatePerCycle = &refusedScope{s, other.Key()}, 1
+	s.run(c, 6*time.Minute, never)
+	s.queue(other, "", 20, time.Minute)
+	for end := s.at.Add(3 * time.Hour); s.at.Before(end) && s.unfinished(repo) > 0; {
+		_ = c.Cycle(context.Background()) // fails with the other scope's create
+		for range s.poll / time.Second {
+			s.tick()
+		}
+	}
+	if left := s.unfinished(repo); left > 0 {
+		t.Errorf("%d of 12 matrix jobs left after 3 hours", left)
 	}
 }
