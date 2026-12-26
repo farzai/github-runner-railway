@@ -147,3 +147,56 @@ func TestOnlyARunnerThatWasMadeIsASpareOfItsHeldScope(t *testing.T) {
 		t.Errorf("held %v, want the spare noted", p.Held)
 	}
 }
+
+// turnInput is a held-back scope that wants one spare next to its busy runners, listed before repo,
+// which has queued jobs that nothing holds back, with room for that many more runners.
+func turnInput(heldBusy, freeBusy, freeQueued, room int) Input {
+	in := Input{
+		Params:  params(),
+		Queued:  map[string]int{org.Key(): 9, repo.Key(): freeQueued},
+		Old:     map[string]int{org.Key(): 9},
+		Held:    map[string]Hold{org.Key(): {}},
+		Runners: map[string][]Runner{},
+	}
+	in.Params.MaxRunners = heldBusy + freeBusy + room
+	for s, n := range map[Scope]int{org: heldBusy, repo: freeBusy} {
+		for i := range n {
+			name := "rr-" + s.Hash() + "-" + string(rune('a'+i))
+			in.Services = append(in.Services, svc(name, s, time.Hour))
+			in.Runners[s.Key()] = append(in.Runners[s.Key()], Runner{Name: name, Busy: true})
+		}
+	}
+	return in
+}
+
+func TestAHeldBackScopeGivesUpItsTurnToAScopeWithNoMoreRunners(t *testing.T) {
+	for _, tc := range []struct {
+		name                                 string
+		heldBusy, freeBusy, freeQueued, room int
+		wantHeld, wantFree                   int
+	}{
+		{"fewer runners", 1, 0, 1, 1, 0, 1},
+		{"as many runners", 1, 1, 1, 1, 0, 1},
+		{"neither has one", 0, 0, 1, 1, 0, 1},
+		{"more runners", 1, 2, 5, 1, 1, 0},
+		{"nothing queued there", 1, 0, 0, 1, 1, 0},
+		{"a place is left over", 1, 0, 1, 2, 1, 1},
+		{"runners planned in this cycle count", 1, 0, 5, 3, 1, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := plan(turnInput(tc.heldBusy, tc.freeBusy, tc.freeQueued, tc.room))
+			if held, free := createsFor(p, org), createsFor(p, repo); held != tc.wantHeld || free != tc.wantFree {
+				t.Errorf("%d for the held-back scope and %d for the other, want %d and %d", held, free, tc.wantHeld, tc.wantFree)
+			}
+		})
+	}
+}
+
+func TestTwoHeldBackScopesTakeTurnsAsListed(t *testing.T) {
+	in := turnInput(1, 0, 9, 1)
+	in.Old[repo.Key()] = 9
+	in.Held[repo.Key()] = Hold{}
+	if p := plan(in); createsFor(p, org) != 1 || createsFor(p, repo) != 0 {
+		t.Errorf("creates %v, want the place for the first listed", p.Create)
+	}
+}
