@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"maps"
+	"slices"
 	"sort"
 	"time"
 )
@@ -163,7 +164,7 @@ func (p Plan) spare(scope string, has bool) {
 // and a service whose container ended or whose runner GitHub no longer lists is dead and goes. The demand
 // is the queued jobs, but for those held back (see Hold). An idle runner beyond the demand goes once it has
 // been idle for longer than IdleTTL, oldest first, and one idle for maxIdleTTLs times that is replaced. New services are created for the demand supply does not
-// cover, up to MaxRunners in all and MaxCreatePerCycle in a cycle, one scope at a time in turn so none starves.
+// cover, up to MaxRunners in all and MaxCreatePerCycle in a cycle, one scope at a time in turn (see offer).
 func Make(in Input) Plan {
 	p := Plan{Held: map[string]Hold{}}
 	maps.Copy(p.Held, in.Held)
@@ -173,6 +174,7 @@ func Make(in Input) Plan {
 	}
 	alive := 0
 	supply := map[string]int{}
+	runners := map[string]int{} // scope key -> its services that count in alive
 	idles := map[string][]idleService{}
 	for _, sv := range in.Services {
 		age := in.Now.Sub(sv.CreatedAt)
@@ -210,15 +212,18 @@ func Make(in Input) Plan {
 			p.Reap = append(p.Reap, Reap{Service: sv, Scope: key, Reason: "runner gone"})
 		case runner != nil && runner.Busy:
 			alive++
+			runners[key]++
 		case runner != nil && runner.Offline && age > in.Params.StartupGrace:
 			// a JIT runner is registered the moment it is made and stays offline until its
 			// container connects: offline past the grace means the container is hung or gone
 			p.Reap = append(p.Reap, Reap{Service: sv, Scope: key, RunnerID: runner.ID, Reason: "never came online"})
 		case runner == nil || runner.Offline:
 			alive++
+			runners[key]++
 			supply[key]++
 		default:
 			alive++
+			runners[key]++
 			supply[key]++
 			idles[key] = append(idles[key], idleService{sv, *runner})
 		}
@@ -237,30 +242,47 @@ func Make(in Input) Plan {
 			p.Reap = append(p.Reap, Reap{Service: c.svc, Scope: key, RunnerID: c.runner.ID, Reason: reason})
 			surplus--
 			supply[key]--
+			runners[key]--
 			alive--
 		}
 		need[key] = -surplus
 		p.spare(key, supply[key] > 0)
 	}
-	room := in.Params.MaxRunners - alive
-	if room > in.Params.MaxCreatePerCycle {
-		room = in.Params.MaxCreatePerCycle
-	}
-	for room > 0 {
-		made := false
-		for _, sc := range in.Params.Scopes {
-			if room > 0 && need[sc.Key()] > 0 {
-				p.Create = append(p.Create, Create{Scope: sc.Key()})
-				need[sc.Key()]--
-				room--
-				made = true
-			}
-		}
-		if !made {
-			break
-		}
-	}
+	p.offer(in.Params.Scopes, need, runners, min(in.Params.MaxRunners-alive, in.Params.MaxCreatePerCycle))
 	return p
+}
+
+// offer hands out room places, one scope at a time in turn, to the scopes that need runners. runners is
+// how many each has, busy, idle or starting; both maps are updated with what is planned.
+func (p *Plan) offer(scopes []Scope, need, runners map[string]int, room int) {
+	for made := true; made; {
+		made = false
+		for _, sc := range scopes {
+			key := sc.Key()
+			if room <= 0 || need[key] <= 0 || p.yields(key, scopes, need, runners) {
+				continue
+			}
+			p.Create = append(p.Create, Create{Scope: key})
+			need[key]--
+			runners[key]++
+			room--
+			made = true
+		}
+	}
+}
+
+// yields says whether a held-back scope gives up its turn: a scope that is not held back needs a runner
+// and has no more of them. It does not wait for all the others need: a matrix that goes on counts as held
+// back too, and would lose its places one by one to a scope with a long queue.
+func (p *Plan) yields(key string, scopes []Scope, need, runners map[string]int) bool {
+	if _, held := p.Held[key]; !held {
+		return false
+	}
+	return slices.ContainsFunc(scopes, func(other Scope) bool {
+		k := other.Key()
+		_, held := p.Held[k]
+		return !held && need[k] > 0 && runners[k] <= runners[key]
+	})
 }
 
 // idleService is a service whose runner is online and has no job.
