@@ -1,6 +1,6 @@
 {
   "measuredOn": "main 08061db, 2026-11-21, with the commands in .quality/README.md; the full mutation run went one file at a time with .quality/mutant-tests.sh and 2 workers; coverage and the CRAP of Make remeasured 2026-12-26 for the held-back jobs change",
-  "coverage": { "lines": 91.88, "metric": "statement coverage of cmd/ and internal/ without tests, as go tool cover -func totals it" },
+  "coverage": { "lines": 92.05, "metric": "statement coverage of cmd/ and internal/ without tests, as go tool cover -func totals it" },
   "functionsMeasured": 59,
   "functionsOverCrap10": 10,
   "functionsOverCrap10List": [
