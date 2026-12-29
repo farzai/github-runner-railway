@@ -1,7 +1,7 @@
 # The controller image: one static Go binary, nothing else. It holds no secrets; the GitHub App key,
 # the webhook secret and the Railway token arrive as environment variables at run time.
-# base images are pinned by digest as well as tag (golang 1.24-alpine, distroless static-debian12 nonroot)
-FROM golang:1.24-alpine@sha256:8bee1901f1e530bfb4a7850aa7a479d17ae3a18beb6e09064ed54cfd245b7191 AS build
+# base images are pinned by digest as well as tag (golang 1.27-alpine, distroless static-debian12 nonroot)
+FROM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 WORKDIR /src
 COPY go.mod ./
 COPY cmd ./cmd
