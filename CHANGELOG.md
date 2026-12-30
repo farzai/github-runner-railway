@@ -13,6 +13,7 @@ the major version is 0, a minor release may change configuration (each such chan
 ### Changed
 - `IDLE_TTL_SECONDS` counts from when the controller first sees a runner online, not from when its service was made, so a slow start is not read as idle time. A surplus runner stays that much longer, and after a controller restart the time starts again.
 - A runner idle for five times `IDLE_TTL_SECONDS` is replaced even when jobs are queued, so one that is online but never gets a job does not keep a place until `MAX_JOB_MINUTES`.
+- The controller is built with Go 1.27 instead of 1.24, which gets no security fixes any more. Building it from source needs Go 1.27 or later. No setting changes.
 
 ## [0.2.0] - 2026-12-22
 
