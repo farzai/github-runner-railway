@@ -5,6 +5,11 @@ the major version is 0, a minor release may change configuration (each such chan
 
 ## [Unreleased]
 
+## [0.2.1] - 2027-01-01
+
+### Security
+- `examples/derived/Dockerfile` installs Bun 1.4.5 and Node.js 22.24.0. Bun before 1.4.4 has an out-of-bounds write in its brotli decoder ([GHSA-663w-cv8g-jj2p](https://github.com/advisories/GHSA-663w-cv8g-jj2p)), and Node.js 22.24.0 fixes four high severity advisories (CVE-2026-143941, CVE-2026-143942, CVE-2026-143943 and CVE-2026-143948). **If you made an image from this example, rebuild it:** copy the new `NODE_VERSION`, `NODE_SHA256`, `BUN_VERSION` and `BUN_SHA256` into your Dockerfile first, since an unchanged copy installs the old versions again, then push it under a new tag and point `RUNNER_IMAGE`, or the pool's `image` in `RUNNER_POOLS`, at it. The published images keep neither Bun nor this Node.js: the `pg` build uses it once to install the Playwright browsers and deletes it.
+
 ### Fixed
 - Jobs that `max-parallel` or a concurrency group holds back no longer fill the pool with idle runners and starve the other scopes, but for one spare runner per held-back scope. Busy runners take places too, so even fewer such scopes than `MAX_RUNNERS` can fill the pool, and another scope then waits until a job ends or a spare is replaced. GitHub lists them as queued, so each got a runner that could not get a job but was never surplus either. Now a runner that stays idle for longer than `IDLE_TTL_SECONDS` next to jobs queued for as long shows they are held back: the scope keeps one spare runner, the others go, and newer jobs still get a runner each. When spares are taken one after another, the scope gets more again. The `cycle` log line names the scopes in `held_back`. No new setting and no new API call.
 - A free place is offered to a scope that is not held back before a held-back scope that has as many runners or more, wherever each is listed; a held-back scope with no runner at all keeps its normal turn. Before, the place of a replaced spare went to whichever came first in the configuration, so a scope listed after the held-back ones could wait for hours.
