@@ -1,9 +1,21 @@
 # The runner image: the official actions runner plus the tools workflows expect, with sudo
 # and the docker group taken away. It has no docker: a Railway container has no docker daemon.
-# The base is pinned by tag and by the digest of its multi-arch index (2.339.1).
-ARG RUNNER_VERSION=2.339.1
-ARG RUNNER_DIGEST=sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f
-FROM ghcr.io/actions/actions-runner:${RUNNER_VERSION}@${RUNNER_DIGEST} AS base
+# The base is pinned by tag and by the digest of its multi-arch index. Keep both written out on this one
+# line: Dependabot moves them together here (.github/dependabot.yml), and may not read them from an ARG.
+FROM ghcr.io/actions/actions-runner:2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f AS upstream
+
+# Docker ignores the tag when there is a digest, so a wrong pair would build without a word. This asks the
+# runner for its version and compares. A stage of its own: base copies only its result, so an edit further
+# down this file does not rebuild base.
+FROM upstream AS runner-version
+COPY Dockerfile /tmp/Dockerfile
+RUN want="$(sed -nE 's/^FROM [^ ]*\/actions-runner:([^ @]+)@sha256:.*/\1/p' /tmp/Dockerfile)" \
+ && got="$(env -u ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT /home/runner/bin/Runner.Listener --version)" \
+ && { [ -n "$want" ] && [ "$got" = "$want" ] || { echo "the FROM line says runner '$want', its digest holds '$got'" >&2; exit 1; }; } \
+ && echo "$got" > /tmp/runner-version
+
+FROM upstream AS base
+COPY --from=runner-version /tmp/runner-version /etc/runner-version
 
 USER root
 RUN apt-get update \

@@ -5,3 +5,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # A newer GitHub runner for the images: version and digest in one pull request (docs/deploy.md, "When a new
+  # runner comes out").
+  - package-ecosystem: docker
+    directory: /image
+    schedule:
+      interval: weekly

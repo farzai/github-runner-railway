@@ -5,6 +5,13 @@ the major version is 0, a minor release may change configuration (each such chan
 
 ## [Unreleased]
 
+### Added
+- Dependabot looks once a week for a newer GitHub runner for the images and proposes it with the version and the digest in one pull request. [docs/deploy.md](docs/deploy.md#when-a-new-runner-comes-out) says what to do with it.
+- `/etc/runner-version` in every runner image holds the version of its runner.
+
+### Changed
+- `image/Dockerfile` names the runner's version and digest in its `FROM` line, and the build fails when they do not belong together (Docker ignores the version when there is a digest). The build arguments `RUNNER_VERSION` and `RUNNER_DIGEST` are gone: **if you build from `image/` with them, change the `FROM` line instead**, since Docker only warns about an unknown build argument.
+
 ### Security
 - `examples/derived/Dockerfile` builds on v0.2.2, which holds runner 2.339.1. It built on v0.1.0, whose runner 2.338.0 gets no more jobs from 4 January 2027, 16:53 UTC. **If you made an image from this example and its `BASE` is still v0.2.1 or older, build it again before then:** copy the new `BASE` line, version and digest, into your Dockerfile, then push the image under a new tag and point `RUNNER_IMAGE`, or the pool's `image` in `RUNNER_POOLS`, at it.
 

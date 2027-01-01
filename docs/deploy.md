@@ -158,6 +158,29 @@ With admin access to the repository you can also ask for the day of one version,
 gh api repos/<owner>/<repo>/actions/runners/deprecations/<runner version> --jq .runtime_deprecates_at
 ```
 
+### When a new runner comes out
+
+For whoever maintains this repository or a fork of it. Dependabot looks once a week for a newer
+`actions/runner` and opens a pull request that changes the version and the digest in the first `FROM` line of
+`image/Dockerfile` (on a fork, turn Dependabot version updates on first). Do not leave it lying: GitHub stops
+giving jobs to an old runner some months after its release. Merge or close the other Dependabot pull requests
+too: when one is open for more than 90 days and nobody has acted on any in that time, GitHub
+[pauses Dependabot](https://docs.github.com/en/code-security/reference/supply-chain-security/troubleshoot-dependabot/dependabot-updates-stopped)
+for the whole repository, and no news of a new runner comes.
+
+1. **Build.** Read the runner's release notes in the pull request and let CI build every image. The build
+   fails when the version is not the one the digest holds. Add a line to `[Unreleased]` in CHANGELOG.md, then
+   merge; the push to `main` publishes the images under the sha of that commit (`:<sha>`, `:pg-<sha>`, ...).
+2. **Move one pool.** Set the `image` of your least important pool in `RUNNER_POOLS` to the new sha tag and
+   redeploy the controller. Let it run real jobs, and check that they start, pass, and that their runners go
+   away after them. If not, set the old image again and redeploy. With a single pool (`RUNNER_IMAGE`), do this at
+   a quiet hour.
+3. **Move the other pools** the same way.
+4. **Release** (CONTRIBUTING.md), so that everyone else gets the new runner too. Then move the `BASE` in
+   `examples/derived/Dockerfile` to that release, and rebuild your own images on it.
+
+`cat /etc/runner-version` in an image prints the version of its runner.
+
 ## Which image tag is current
 
 A push to `main` rebuilds the runner images only when `image/` changed, and the controller image only
