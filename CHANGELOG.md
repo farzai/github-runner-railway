@@ -8,9 +8,11 @@ the major version is 0, a minor release may change configuration (each such chan
 ### Added
 - Dependabot looks once a week for a newer GitHub runner for the images and proposes it with the version and the digest in one pull request. [docs/deploy.md](docs/deploy.md#when-a-new-runner-comes-out) says what to do with it.
 - `/etc/runner-version` in every runner image holds the version of its runner.
+- An alert when runners never come online: after `ALERT_FAILED_CYCLES` services of one pool in a row that ended, or used up `STARTUP_GRACE_SECONDS`, before their runner connected to GitHub, one alert names the pool, and one message follows when a newer runner comes online. A limit too small for the runner to start, or a broken image, used to create and remove services without end and without a word. No new setting and no new API call.
 
 ### Changed
 - `image/Dockerfile` names the runner's version and digest in its `FROM` line, and the build fails when they do not belong together (Docker ignores the version when there is a digest). The build arguments `RUNNER_VERSION` and `RUNNER_DIGEST` are gone: **if you build from `image/` with them, change the `FROM` line instead**, since Docker only warns about an unknown build argument.
+- When Railway does not accept `RUNNER_MEMORY_GB` or `RUNNER_VCPUS`, the error says `resource limits (RUNNER_MEMORY_GB, RUNNER_VCPUS)` before Railway's reason, and no pool creates more runners until the next cycle, which tries one again. Before, every queued job tried and failed in every cycle, at four Railway calls each. This holds for a limits call that fails for any reason, a Railway outage included.
 
 ### Security
 - `examples/derived/Dockerfile` builds on v0.2.2, which holds runner 2.339.1. It built on v0.1.0, whose runner 2.338.0 gets no more jobs from 4 January 2027, 16:53 UTC. **If you made an image from this example and its `BASE` is still v0.2.1 or older, build it again before then:** copy the new `BASE` line, version and digest, into your Dockerfile, then push the image under a new tag and point `RUNNER_IMAGE`, or the pool's `image` in `RUNNER_POOLS`, at it.

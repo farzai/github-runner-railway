@@ -31,8 +31,7 @@ func main() {
 		log.Error("startup", "err", err.Error())
 		os.Exit(1)
 	}
-	rw := railway.New(railway.Config{Token: cfg.RailwayToken, ProjectID: cfg.RailwayProject, EnvironmentID: cfg.RailwayEnv, Prefixes: cfg.Prefixes(),
-		MemoryGB: cfg.RunnerMemoryGB, VCPUs: cfg.RunnerVCPUs})
+	rw := railway.New(railwayConfig(cfg))
 	alert := func(msg string) {
 		log.Error("ALERT", "alert", msg) // not "msg": slog writes the message under that key
 		if cfg.AlertURL == "" {
@@ -75,5 +74,6 @@ func main() {
 
 // railwayConfig is the runner project, the pools' prefixes and the runner limits for the Railway client.
 func railwayConfig(cfg config.Config) railway.Config {
-	return railway.Config{}
+	return railway.Config{Token: cfg.RailwayToken, ProjectID: cfg.RailwayProject, EnvironmentID: cfg.RailwayEnv, Prefixes: cfg.Prefixes(),
+		MemoryGB: cfg.RunnerMemoryGB, VCPUs: cfg.RunnerVCPUs}
 }
