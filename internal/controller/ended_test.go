@@ -68,13 +68,18 @@ func TestARunnerThatCannotBeRemovedIsTriedAgainAndCountedOnce(t *testing.T) {
 	}
 }
 
-// A container that ended runs nothing, so it holds no place while one of its two removals fails: the
-// queued job gets its runner even with the pool otherwise full.
-func TestAnEndedContainerHoldsNoPlaceWhileItCannotBeRemoved(t *testing.T) {
+// A container that ended runs nothing, nor does one whose runner GitHub no longer lists, so neither holds a
+// place while a removal fails: the queued job gets its runner even with the pool otherwise full.
+func TestAServiceThatRunsNothingHoldsNoPlaceWhileItCannotBeRemoved(t *testing.T) {
 	for name, fail := range map[string]func(*starts){
 		"runner not removed":  func(s *starts) { s.gh.delErr = errTest },
 		"runner turned busy":  func(s *starts) { s.gh.busy = map[int64]bool{1: true} },
 		"service not removed": func(s *starts) { s.rw.deleteErr = errTest },
+		"runner gone, service not removed": func(s *starts) {
+			s.gh.runners = nil
+			s.rw.services = []reconcile.Service{runnerService("rr-", "a1", 2*time.Minute, false)}
+			s.rw.deleteErr = errTest
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newStarts(t)
