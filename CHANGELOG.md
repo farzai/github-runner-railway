@@ -14,6 +14,9 @@ the major version is 0, a minor release may change configuration (each such chan
 - `image/Dockerfile` names the runner's version and digest in its `FROM` line, and the build fails when they do not belong together (Docker ignores the version when there is a digest). The build arguments `RUNNER_VERSION` and `RUNNER_DIGEST` are gone: **if you build from `image/` with them, change the `FROM` line instead**, since Docker only warns about an unknown build argument.
 - When Railway does not accept `RUNNER_MEMORY_GB` or `RUNNER_VCPUS`, the error says `resource limits (RUNNER_MEMORY_GB, RUNNER_VCPUS)` before Railway's reason, and no pool creates more runners until the next cycle, which tries one again. Before, every queued job tried and failed in every cycle, at four Railway calls each. This holds for a limits call that fails for any reason, a Railway outage included.
 
+### Fixed
+- A runner whose container ended before it connected is removed from GitHub together with its Railway service. It used to stay registered and offline: about 30 an hour for one queued job under a limit too small to start or with a broken image, and every cycle read the longer list. A busy runner is never removed this way. When GitHub does not remove the runner, its service stays too and both are tried again in the next cycle; such a service takes no place under `MAX_RUNNERS`. One more GitHub call for each such runner, and no new setting.
+
 ### Security
 - `examples/derived/Dockerfile` builds on v0.2.2, which holds runner 2.339.1. It built on v0.1.0, whose runner 2.338.0 gets no more jobs from 4 January 2027, 16:53 UTC. **If you made an image from this example and its `BASE` is still v0.2.1 or older, build it again before then:** copy the new `BASE` line, version and digest, into your Dockerfile, then push the image under a new tag and point `RUNNER_IMAGE`, or the pool's `image` in `RUNNER_POOLS`, at it.
 

@@ -202,7 +202,7 @@ func Make(in Input) Plan {
 		p.noteStart(sv, runner, age, in.Params.StartupGrace)
 		switch {
 		case sv.Exited:
-			p.Reap = append(p.Reap, Reap{Service: sv, Scope: key, Reason: "container ended"})
+			p.Reap = append(p.Reap, Reap{Service: sv, Scope: key, RunnerID: neverConnected(runner), Reason: "container ended"})
 		case age > in.Params.MaxAge:
 			rid := int64(0)
 			if runner != nil {
@@ -258,6 +258,15 @@ func Make(in Input) Plan {
 	}
 	p.offer(claims, min(in.Params.MaxRunners-alive, in.Params.MaxCreatePerCycle))
 	return p
+}
+
+// neverConnected is the ID of a runner listed offline and not busy, which GitHub keeps after its container
+// ended; 0 for any other and for one that is not listed.
+func neverConnected(r *Runner) int64 {
+	if r == nil || r.Busy || !r.Offline {
+		return 0
+	}
+	return r.ID
 }
 
 // noteStart sorts the service into Online or EndedFirst, or neither while its start is still open. A
