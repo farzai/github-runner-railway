@@ -41,6 +41,7 @@ type fakeGH struct {
 	jit     []string
 	labels  map[string]string // runner name -> the label its JIT config registered
 	nextID  int64
+	delErr  error  // DeleteRunner fails with it
 	hold    func() // when set, QueuedJobs calls it first: a test holds a cycle open with it
 
 	reads, runnerReads map[string]int // scope key -> QueuedJobs / Runners calls
@@ -89,6 +90,9 @@ func (f *fakeGH) JITConfig(_ context.Context, s reconcile.Scope, name, label str
 func (f *fakeGH) DeleteRunner(_ context.Context, _ reconcile.Scope, id int64) error {
 	if f.busy[id] {
 		return ghapp.ErrBusy
+	}
+	if f.delErr != nil {
+		return f.delErr
 	}
 	f.deleted = append(f.deleted, id)
 	return nil

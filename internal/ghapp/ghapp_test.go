@@ -202,6 +202,18 @@ func TestDeletingABusyRunnerIsErrBusy(t *testing.T) {
 	}
 }
 
+// GitHub drops a JIT runner by itself once its job is done, maybe just before it is removed here.
+func TestDeletingARunnerThatIsAlreadyGoneIsNoError(t *testing.T) {
+	f := &fake{h: func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		io.WriteString(w, `{"message":"Not Found"}`)
+	}}
+	c := newGH(t, f)
+	if err := c.DeleteRunner(context.Background(), org, 4); err != nil {
+		t.Errorf("err %v, want none", err)
+	}
+}
+
 func TestQueuedJobsCountOnlyQueuedJobsWithOurLabelInTheScopesRepos(t *testing.T) {
 	f := &fake{h: func(w http.ResponseWriter, r *http.Request) {
 		switch {
