@@ -68,3 +68,34 @@ func TestAServiceOfAnUnknownScopeTellsNothingOfItsStart(t *testing.T) {
 		t.Errorf("online %v ended first %v, want neither", p.Online, p.EndedFirst)
 	}
 }
+
+// GitHub keeps the runner of a container that ended before it connected, offline, until something removes
+// it. A busy one is never named for removal, and one that came online is not what this is about.
+func TestAnEndedContainerTakesItsRunnerWithItOnlyWhenThatNeverConnected(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		runner *Runner // nil: GitHub does not list it
+		want   int64
+	}{
+		{"offline", &Runner{ID: 7, Offline: true}, 7},
+		{"busy and offline", &Runner{ID: 7, Offline: true, Busy: true}, 0},
+		{"busy", &Runner{ID: 7, Busy: true}, 0},
+		{"online", &Runner{ID: 7}, 0},
+		{"not listed", nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sv := svc("rr-s", repo, 30*time.Second)
+			sv.Exited = true
+			rs := []Runner{{ID: 9, Name: "rr-other", Offline: true}}
+			if tc.runner != nil {
+				r := *tc.runner
+				r.Name = sv.Name
+				rs = append(rs, r)
+			}
+			p := plan(Input{Services: []Service{sv}, Runners: map[string][]Runner{repo.Key(): rs}})
+			if want := (Reap{Service: sv, Scope: repo.Key(), RunnerID: tc.want, Reason: "container ended"}); len(p.Reap) != 1 || p.Reap[0] != want {
+				t.Errorf("reap %+v, want %+v", p.Reap, want)
+			}
+		})
+	}
+}

@@ -402,7 +402,8 @@ func (c *Controller) createAll(ctx context.Context, p reconcile.Pool, plan recon
 }
 
 // reapAll applies the removals and returns how many places they free. A runner that turned busy or could
-// not be removed keeps its place; a finished container that Railway did not delete runs nothing and has none.
+// not be removed keeps its place. One whose container ended, or that GitHub no longer lists, runs nothing
+// and has none, even when its service is still there.
 func (c *Controller) reapAll(ctx context.Context, reaps []reconcile.Reap, o *poolOutcome) int {
 	freed := 0
 	for _, r := range reaps {
@@ -413,7 +414,7 @@ func (c *Controller) reapAll(ctx context.Context, reaps []reconcile.Reap, o *poo
 		if deleted {
 			o.reaped++
 		}
-		if deleted || r.RunnerID == 0 {
+		if deleted || r.RunnerID == 0 || r.Service.Exited {
 			freed++
 		}
 	}
