@@ -9,7 +9,7 @@
 # libcurl and Playwright's --with-deps libraries, which take the current version) comes from a signed
 # repository;
 # pnpm and Playwright are pinned by version through npm, and Playwright fetches its own browsers.
-ARG BASE=ghcr.io/farzai/github-runner-railway:v0.1.0@sha256:992d69310adf6e7937f0a101f20f4991feb5f65a766654edfad8404239a14cc9
+ARG BASE=ghcr.io/farzai/github-runner-railway:v0.2.2@sha256:1616a79a3da3ff8ae36e7f06bcb79467a458debbb21c83afaa04e24542ec8077
 FROM ${BASE}
 
 USER root
