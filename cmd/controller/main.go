@@ -72,3 +72,8 @@ func main() {
 		os.Exit(1)
 	}
 }
+
+// railwayConfig is the runner project, the pools' prefixes and the runner limits for the Railway client.
+func railwayConfig(cfg config.Config) railway.Config {
+	return railway.Config{}
+}

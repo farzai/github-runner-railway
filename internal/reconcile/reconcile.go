@@ -143,6 +143,9 @@ type Plan struct {
 	Create []Create
 	Reap   []Reap
 	Held   map[string]Hold // scope key -> its hold, for the next cycle's Input; a scope not in Params keeps its own
+
+	Online     []Service // services whose runner has come online, one that has run its job and is gone included
+	EndedFirst []Service // services that ended, or used up the startup grace, before their runner came online
 }
 
 // Made notes that a planned create went through, so a held scope has a spare to be taken; one that

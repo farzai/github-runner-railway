@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -208,6 +209,10 @@ func (c *Client) Create(ctx context.Context, pool reconcile.Pool, name string, v
 	}
 	return id, nil
 }
+
+// ErrLimits is Create failing because Railway did not take the configured limits. They are the same
+// for every runner, so the next Create would fail as well.
+var ErrLimits = errors.New("resource limits (RUNNER_MEMORY_GB, RUNNER_VCPUS)")
 
 // limit sets the configured memory and vCPU limits on a new service before its first deploy.
 // A limit that is not set is left out, so Railway keeps its own value; with neither set, no call

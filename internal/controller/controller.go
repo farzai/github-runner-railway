@@ -69,6 +69,9 @@ type Controller struct {
 	idleSince map[string]map[string]time.Time      // scope key -> runner name -> when it was first seen idle
 	held      map[string]map[string]reconcile.Hold // pool prefix -> the Held of its last plan
 
+	starts map[string]*startRow // pool prefix -> the services that ended before their runner came online
+	spent  map[string]bool      // names of listed services whose runner being gone from GitHub does not show a job done
+
 	failures    int                  // failed cycles in a row
 	lastSuccess time.Time            // the end of the last cycle with no error
 	scopeFails  map[string]int       // scope key -> cycles in a row it could not be read, a 404 aside
@@ -77,6 +80,13 @@ type Controller struct {
 	failAlerted bool                 // the failing state has been alerted and not yet recovered
 	lowWarn     map[string]time.Time // account -> the reset of the window already warned about
 	pending     []string             // alerts of this cycle, sent once the lock is released
+}
+
+// startRow is the failed starts of one pool in a row.
+type startRow struct {
+	online  time.Time           // when the newest service known to have had its runner online was made
+	failed  []reconcile.Service // those that ended first and are newer than that, oldest first; at most FailAlertAfter
+	alerted bool                // the row has been alerted and no newer runner has come online since
 }
 
 // RateLimiter is the optional part of GH that reports GitHub's rate limit per installation.
@@ -118,7 +128,11 @@ func New(cfg Config, gh GH, rw RW) *Controller {
 	if cfg.FailAlertAfter <= 0 {
 		cfg.FailAlertAfter = 3
 	}
-	return &Controller{cfg: cfg, scopes: distinctScopes(cfg.Pools), gh: gh, rw: rw, now: time.Now, wake: make(chan struct{}, 1), alerted: map[int64]string{},
+	starts := map[string]*startRow{}
+	for _, p := range cfg.Pools {
+		starts[p.Prefix] = &startRow{}
+	}
+	return &Controller{cfg: cfg, starts: starts, spent: map[string]bool{}, scopes: distinctScopes(cfg.Pools), gh: gh, rw: rw, now: time.Now, wake: make(chan struct{}, 1), alerted: map[int64]string{},
 		idleSince: map[string]map[string]time.Time{}, held: map[string]map[string]reconcile.Hold{},
 		scopeFails: map[string]int{}, missing: map[string]int{}, goneAlerted: map[string]bool{}, lowWarn: map[string]time.Time{}}
 }

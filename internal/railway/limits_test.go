@@ -2,12 +2,14 @@ package railway
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
 	"testing"
 )
 
-// limitsServer is a Railway that creates svc-9 and answers every other call with limits, the
-// answer to serviceInstanceLimitsUpdate.
+// limitsServer is a Railway that creates svc-9 and accepts every other call, but for
+// serviceInstanceLimitsUpdate, which it answers with limits.
 func limitsServer(t *testing.T, memoryGB, vCPUs float64, limits string) (*Client, *[]call) {
 	t.Helper()
 	cfg := Config{Token: "tok-secret", ProjectID: "P", EnvironmentID: "E", Prefixes: []string{"rr-"}, MemoryGB: memoryGB, VCPUs: vCPUs}
@@ -56,6 +58,10 @@ func TestCreateAppliesTheLimitsBeforeTheFirstDeploy(t *testing.T) {
 	if got := strings.Join(queries(*calls), ","); got != "create,configure,limits,deploy" {
 		t.Fatalf("calls %s, want create,configure,limits,deploy", got)
 	}
+	// Railway's schema names the argument and its type: a typo in either is refused only by the real API
+	if got, want := (*calls)[2].Query, `mutation($i:ServiceInstanceLimitsUpdateInput!){serviceInstanceLimitsUpdate(input:$i)}`; got != want {
+		t.Errorf("limits mutation\n%s\nwant\n%s", got, want)
+	}
 	in := (*calls)[2].Vars["i"].(map[string]any)
 	if in["serviceId"] != "svc-9" || in["environmentId"] != "E" || in["memoryGB"] != float64(4) || in["vCPUs"] != float64(2) || len(in) != 4 {
 		t.Errorf("limits input %+v, want svc-9 in E with 4 GB and 2 vCPUs", in)
@@ -100,19 +106,25 @@ func TestCreateWithoutLimitsSendsNoLimitsCall(t *testing.T) {
 	}
 }
 
-// A runner never starts without the limits it was asked to have: when Railway refuses them, or
-// answers false, the service is deleted and never deployed, and Create fails.
+// A runner never starts without the limits it was asked to have: when Railway refuses them, answers
+// false or does not answer properly, the service is deleted and never deployed, and Create fails with
+// ErrLimits, naming the two variables and keeping Railway's reason.
 func TestRefusedLimitsDeleteTheServiceAndDeployNothing(t *testing.T) {
+	const named = "resource limits (RUNNER_MEMORY_GB, RUNNER_VCPUS): railway: "
 	for _, tc := range []struct{ name, answer, want string }{
-		{"error", `{"errors":[{"message":"memoryGB above the plan limit"}]}`, "memoryGB above the plan limit"},
-		{"false", `{"data":{"serviceInstanceLimitsUpdate":false}}`, "limits"},
-		{"null", `{"data":{"serviceInstanceLimitsUpdate":null}}`, "limits"},
+		{"error", `{"errors":[{"message":"Not Authorized"}]}`, named + "Not Authorized"},
+		{"false", `{"data":{"serviceInstanceLimitsUpdate":false}}`, named + "not applied"},
+		{"null", `{"data":{"serviceInstanceLimitsUpdate":null}}`, named + "not applied"},
+		{"HTTP error", "", named + "HTTP 500"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, calls := limitsServer(t, 64, 0, tc.answer)
+			if tc.answer == "" {
+				c.cfg.HTTP.Transport = failLimits{}
+			}
 			id, err := c.Create(context.Background(), pool, "n", nil)
-			if err == nil || id != "" || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("id %q err %v, want no id and an error about %q", id, err, tc.want)
+			if id != "" || !errors.Is(err, ErrLimits) || err.Error() != tc.want {
+				t.Fatalf("id %q err %v, want no id and %q", id, err, tc.want)
 			}
 			if got := strings.Join(queries(*calls), ","); got != "create,configure,limits,delete" {
 				t.Errorf("calls %s, want create,configure,limits,delete", got)
@@ -121,5 +133,29 @@ func TestRefusedLimitsDeleteTheServiceAndDeployNothing(t *testing.T) {
 				t.Errorf("delete vars %+v, want svc-9 in E", del)
 			}
 		})
+	}
+}
+
+// failLimits turns the empty answer limitsServer gives the limits call into HTTP 500.
+type failLimits struct{}
+
+func (failLimits) RoundTrip(r *http.Request) (*http.Response, error) {
+	res, err := http.DefaultTransport.RoundTrip(r)
+	if err == nil && res.ContentLength == 0 {
+		res.StatusCode = http.StatusInternalServerError
+	}
+	return res, err
+}
+
+// Only a limits call is a refused limit: any other failed step of Create is not ErrLimits.
+func TestAFailedConfigureIsNotARefusedLimit(t *testing.T) {
+	c, _, _ := serverWith(t, Config{MemoryGB: 4}, func(c call) string {
+		if strings.Contains(c.Query, "serviceInstanceUpdate") {
+			return `{"errors":[{"message":"boom"}]}`
+		}
+		return `{"data":{"serviceCreate":{"id":"svc-9"}}}`
+	})
+	if _, err := c.Create(context.Background(), pool, "n", nil); err == nil || errors.Is(err, ErrLimits) {
+		t.Errorf("err %v, want the configure error and not ErrLimits", err)
 	}
 }
