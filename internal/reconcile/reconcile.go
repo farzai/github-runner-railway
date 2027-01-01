@@ -143,6 +143,9 @@ type Plan struct {
 	Create []Create
 	Reap   []Reap
 	Held   map[string]Hold // scope key -> its hold, for the next cycle's Input; a scope not in Params keeps its own
+
+	Online     []Service // services whose runner has come online, one that has run its job and is gone included
+	EndedFirst []Service // services that ended, or used up the startup grace, before their runner came online
 }
 
 // Made notes that a planned create went through, so a held scope has a spare to be taken; one that
@@ -196,6 +199,7 @@ func Make(in Input) Plan {
 				runner = &in.Runners[key][i]
 			}
 		}
+		p.noteStart(sv, runner, age, in.Params.StartupGrace)
 		switch {
 		case sv.Exited:
 			p.Reap = append(p.Reap, Reap{Service: sv, Scope: key, Reason: "container ended"})
@@ -254,6 +258,22 @@ func Make(in Input) Plan {
 	}
 	p.offer(claims, min(in.Params.MaxRunners-alive, in.Params.MaxCreatePerCycle))
 	return p
+}
+
+// noteStart sorts the service into Online or EndedFirst, or neither while its start is still open. A
+// runner GitHub no longer lists has run its job, as in Make. One listed offline never connected, unless
+// it is busy: its container was killed during a job.
+func (p *Plan) noteStart(sv Service, runner *Runner, age, grace time.Duration) {
+	switch {
+	case runner == nil:
+		if age > RegisterLag {
+			p.Online = append(p.Online, sv)
+		}
+	case runner.Busy || !runner.Offline:
+		p.Online = append(p.Online, sv)
+	case sv.Exited || age > grace:
+		p.EndedFirst = append(p.EndedFirst, sv)
+	}
 }
 
 // claim is what one scope asks for when free places are handed out.

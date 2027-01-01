@@ -117,10 +117,19 @@ controller again.
    `services:`) and sudo-free.
 4. Add repositories to `RUNNER_SCOPES` one at a time and raise `MAX_RUNNERS` to your parallel jobs.
    To cap each runner, set `RUNNER_MEMORY_GB` and/or `RUNNER_VCPUS` while `MAX_RUNNERS` is still `1`,
-   run one job, and check the runner service's limit in the Railway dashboard before you widen it. If
-   the token may not set limits, or a value is above the plan's maximum, every create fails: the
-   `cycle failed` log line carries Railway's message, and after `ALERT_FAILED_CYCLES` cycles the
-   failing alert fires and `/healthz` answers 503. Unset the variable to go back.
+   run one job with the step `cat /sys/fs/cgroup/memory.max`, and compare the number with your limit
+   before you widen it. The Railway dashboard shows the setting, not that it is enforced; the file shows
+   what the container got, in bytes (GB is decimal, so `4` is about 4000000000; `max` means no limit). If the
+   controller already serves live repositories, try the limit on a separate controller with a label and a
+   `RUNNER_SERVICE_PREFIX` of its own, since the limits apply to every pool of a controller.
+   * **Railway does not accept the limit** (the token may not set limits, for example): the `cycle failed`
+     log line says `resource limits (RUNNER_MEMORY_GB, RUNNER_VCPUS)` with Railway's reason. Unset the
+     variable at the first such line. Until you do, each cycle tries one service and no pool gets a runner;
+     after `ALERT_FAILED_CYCLES` cycles the failing alert fires and `/healthz` answers 503. Whether Railway
+     refuses a value above the plan's maximum or lowers it is not known.
+   * **The runner cannot start under the limit:** no cycle fails. Services end and new ones are made, and
+     after `ALERT_FAILED_CYCLES` of them in a row one alert says that they ended before their runner came
+     online. Raise the limit or unset it.
 5. **Rollback:** set the jobs' `runs-on` back to a hosted runner, stop the controller (remove its
    deployment or delete the service; `MAX_RUNNERS` cannot be 0), and delete any `<prefix>*` services
    of each pool left in the runner project.
@@ -232,7 +241,7 @@ touched (tested in `internal/railway`). Still:
   hour for project tokens on 2026-10-17, so plan for the header, not the table. A job costs about four
   calls (create, configure, deploy, delete; a fifth, the limits, when `RUNNER_MEMORY_GB` or `RUNNER_VCPUS`
   is set) and every cycle one list call, whatever the number of
-  pools; controllers that share a token share its budget. At 1,000 an hour and the default poll that is roughly 230 jobs an hour.
+  pools; controllers that share a token share its budget. At 1,000 an hour and the default poll that is roughly 230 jobs an hour (190 with limits).
 * **GitHub API**: 5,000 requests an hour per installation (more above 20 repositories), shared by
   every scope of that installation. A cycle reads, per repository, four run lists (`queued`,
   `pending`, `in_progress`, and the 20 newest runs unfiltered, since GitHub's status filter can leave
@@ -246,7 +255,8 @@ touched (tested in `internal/railway`). Still:
 * **Railway per-service limits** (Railway docs, plans, read 2026-10-17): up to 48 vCPU and 48 GB per
   service on Hobby, 1,000 vCPU and 1 TB on Pro, 100 GB ephemeral storage, image size 100 GB on Hobby.
   A runner service gets the workspace's default per-service limit (observed: 24 vCPU, 24 GB and a
-  limit of about 1,000 processes and threads, 2026-10-17). `RUNNER_MEMORY_GB` and `RUNNER_VCPUS` set a
-  lower limit on each runner service before its first deploy. Size them for the heaviest job of every
-  pool, since one value applies to all: a job that needs more memory than the cap is killed. Railway documents no limit on services per
+  limit of about 1,000 processes and threads, 2026-10-17). `RUNNER_MEMORY_GB` and `RUNNER_VCPUS` cap
+  each runner service below that, before its first deploy. Size them for the heaviest job of every
+  pool, since one value applies to all: a job that needs more memory than the cap is killed, and
+  one that reads and writes many files slows down when the cap leaves little room for the page cache. Railway documents no limit on services per
   project; a fleet of a few dozen short-lived services at once has worked.

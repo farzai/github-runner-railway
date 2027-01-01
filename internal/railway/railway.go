@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -209,9 +210,14 @@ func (c *Client) Create(ctx context.Context, pool reconcile.Pool, name string, v
 	return id, nil
 }
 
+// ErrLimits is Create failing because Railway did not take the configured limits. They are the same
+// for every runner, so the next Create would fail as well.
+var ErrLimits = errors.New("resource limits (RUNNER_MEMORY_GB, RUNNER_VCPUS)")
+
 // limit sets the configured memory and vCPU limits on a new service before its first deploy.
 // A limit that is not set is left out, so Railway keeps its own value; with neither set, no call
-// is made. Railway answering false counts as a refusal: the runner must not start uncapped.
+// is made. Railway answering false counts as a refusal: the runner must not start uncapped. Every
+// failure is an ErrLimits.
 func (c *Client) limit(ctx context.Context, id string) error {
 	in := map[string]any{"serviceId": id, "environmentId": c.cfg.EnvironmentID}
 	if c.cfg.MemoryGB > 0 {
@@ -227,10 +233,10 @@ func (c *Client) limit(ctx context.Context, id string) error {
 		Applied bool `json:"serviceInstanceLimitsUpdate"`
 	}
 	if err := c.do(ctx, `mutation($i:ServiceInstanceLimitsUpdateInput!){serviceInstanceLimitsUpdate(input:$i)}`, map[string]any{"i": in}, &d); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrLimits, err)
 	}
 	if !d.Applied {
-		return fmt.Errorf("railway: the resource limits were not applied")
+		return fmt.Errorf("%w: railway: not applied", ErrLimits)
 	}
 	return nil
 }

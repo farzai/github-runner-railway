@@ -1,0 +1,60 @@
+--- FAIL: TestRailwayConfigCarriesEverySettingOfTheRunnerProject (0.00s)
+    main_test.go:23: railway config {URL: Token: ProjectID: EnvironmentID: Prefixes:[] MemoryGB:0 VCPUs:0 HTTP:<nil>}, want {URL: Token:tok ProjectID:project EnvironmentID:env Prefixes:[rr- rp-] MemoryGB:4 VCPUs:2 HTTP:<nil>}
+FAIL
+FAIL	github.com/farzai/github-runner-railway/cmd/controller	0.343s
+ok  	github.com/farzai/github-runner-railway/internal/config	(cached)
+--- FAIL: TestARefusedLimitStopsEveryPoolsCreatesUntilTheNextCycle (0.00s)
+    limits_test.go:31: cycle 1: err create service rr-efd5cf-e0786d: resource limits (RUNNER_MEMORY_GB, RUNNER_VCPUS): railway: Not Authorized
+--- FAIL: TestRunnersThatNeverComeOnlineRaiseOneAlertThenRecover (0.00s)
+    starts_test.go:75: alerts [], want 1, the last with "3 railway runner services in a row ended before their runner came online, the newest rr-efd5cf-00001e"
+--- FAIL: TestARunnerOlderThanTheFailedStartsDoesNotHideThem (0.00s)
+    starts_test.go:94: alerts [], want 1, the last with "in a row ended"
+--- FAIL: TestANewerRunnerThatCameOnlineStartsTheCountAgain (0.00s)
+    starts_test.go:111: alerts [], want 1, the last with "3 railway runner services"
+--- FAIL: TestAFailedStartIsCountedOnceWhileItsServiceCannotBeRemoved (0.00s)
+    --- FAIL: TestAFailedStartIsCountedOnceWhileItsServiceCannotBeRemoved/container_ended (0.00s)
+        starts_test.go:138: alerts ["controller: 2 cycles in a row failed; last error: github 502"]: the first failed start was forgotten when its runner left GitHub
+    --- FAIL: TestAFailedStartIsCountedOnceWhileItsServiceCannotBeRemoved/past_the_startup_grace (0.00s)
+        starts_test.go:138: alerts ["controller: 2 cycles in a row failed; last error: github 502"]: the first failed start was forgotten when its runner left GitHub
+--- FAIL: TestALeftoverOfAFailedCreateIsNotARunnerThatCameOnline (0.00s)
+    starts_test.go:174: alerts [], want 1, the last with "3 railway runner services in a row ended"
+--- FAIL: TestFailedStartsDoNotPileUpInMemory (0.00s)
+    starts_test.go:187: 0 failed starts and 0 names kept, want 3 and 0
+    starts_test.go:189: alerts [], want 1, the last with "3 railway runner services"
+--- FAIL: TestFailedStartsAreCountedPerPool (0.00s)
+    starts_test.go:205: alerts [], want 1, the last with "3 railway-pg runner services"
+--- FAIL: TestAnHourOfRunnersThatCannotStartIsAlertedOnce (0.00s)
+    starts_test.go:222: alerts [], want 1, the last with "in a row ended"
+FAIL
+FAIL	github.com/farzai/github-runner-railway/internal/controller	2.810s
+ok  	github.com/farzai/github-runner-railway/internal/ghapp	(cached)
+--- FAIL: TestRefusedLimitsDeleteTheServiceAndDeployNothing (0.00s)
+    --- FAIL: TestRefusedLimitsDeleteTheServiceAndDeployNothing/error (0.00s)
+        limits_test.go:127: id "" err railway: Not Authorized, want no id and "resource limits (RUNNER_MEMORY_GB, RUNNER_VCPUS): railway: Not Authorized"
+    --- FAIL: TestRefusedLimitsDeleteTheServiceAndDeployNothing/false (0.00s)
+        limits_test.go:127: id "" err railway: the resource limits were not applied, want no id and "resource limits (RUNNER_MEMORY_GB, RUNNER_VCPUS): railway: not applied"
+    --- FAIL: TestRefusedLimitsDeleteTheServiceAndDeployNothing/null (0.00s)
+        limits_test.go:127: id "" err railway: the resource limits were not applied, want no id and "resource limits (RUNNER_MEMORY_GB, RUNNER_VCPUS): railway: not applied"
+    --- FAIL: TestRefusedLimitsDeleteTheServiceAndDeployNothing/HTTP_error (0.00s)
+        limits_test.go:127: id "" err railway: HTTP 500, want no id and "resource limits (RUNNER_MEMORY_GB, RUNNER_VCPUS): railway: HTTP 500"
+FAIL
+FAIL	github.com/farzai/github-runner-railway/internal/railway	0.150s
+--- FAIL: TestThePlanTellsWhichRunnersCameOnlineAndWhichEndedFirst (0.00s)
+    --- FAIL: TestThePlanTellsWhichRunnersCameOnlineAndWhichEndedFirst/offline_past_the_grace (0.00s)
+        starts_test.go:56: neither, want ended first
+    --- FAIL: TestThePlanTellsWhichRunnersCameOnlineAndWhichEndedFirst/container_ended,_never_connected (0.00s)
+        starts_test.go:56: neither, want ended first
+    --- FAIL: TestThePlanTellsWhichRunnersCameOnlineAndWhichEndedFirst/idle (0.00s)
+        starts_test.go:56: neither, want online
+    --- FAIL: TestThePlanTellsWhichRunnersCameOnlineAndWhichEndedFirst/busy (0.00s)
+        starts_test.go:56: neither, want online
+    --- FAIL: TestThePlanTellsWhichRunnersCameOnlineAndWhichEndedFirst/container_killed_during_its_job (0.00s)
+        starts_test.go:56: neither, want online
+    --- FAIL: TestThePlanTellsWhichRunnersCameOnlineAndWhichEndedFirst/job_done,_runner_gone (0.00s)
+        starts_test.go:56: neither, want online
+    --- FAIL: TestThePlanTellsWhichRunnersCameOnlineAndWhichEndedFirst/job_done,_container_ended (0.00s)
+        starts_test.go:56: neither, want online
+FAIL
+FAIL	github.com/farzai/github-runner-railway/internal/reconcile	0.099s
+ok  	github.com/farzai/github-runner-railway/internal/webhook	(cached)
+FAIL

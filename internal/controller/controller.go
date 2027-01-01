@@ -12,13 +12,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/farzai/github-runner-railway/internal/ghapp"
+	"github.com/farzai/github-runner-railway/internal/railway"
 	"github.com/farzai/github-runner-railway/internal/reconcile"
 	"github.com/farzai/github-runner-railway/internal/webhook"
 )
@@ -49,7 +52,7 @@ type Config struct {
 	Interval          time.Duration // the polling period; a webhook wakes a cycle sooner
 	MinGap            time.Duration // a cycle never starts sooner than this after the previous one started
 	Debounce          time.Duration // after a wake-up, wait this long so a burst of events is one cycle
-	FailAlertAfter    int           // this many failed cycles in a row raise one alert and turn /healthz 503
+	FailAlertAfter    int           // this many failed cycles in a row raise one alert and turn /healthz 503; this many failed starts of a pool in a row raise one too
 	Alert             func(msg string)
 	Log               *slog.Logger
 }
@@ -69,6 +72,9 @@ type Controller struct {
 	idleSince map[string]map[string]time.Time      // scope key -> runner name -> when it was first seen idle
 	held      map[string]map[string]reconcile.Hold // pool prefix -> the Held of its last plan
 
+	starts map[string]*startRow // pool prefix -> the services that ended before their runner came online
+	spent  map[string]bool      // names of listed services whose runner being gone from GitHub does not show a job done
+
 	failures    int                  // failed cycles in a row
 	lastSuccess time.Time            // the end of the last cycle with no error
 	scopeFails  map[string]int       // scope key -> cycles in a row it could not be read, a 404 aside
@@ -77,6 +83,13 @@ type Controller struct {
 	failAlerted bool                 // the failing state has been alerted and not yet recovered
 	lowWarn     map[string]time.Time // account -> the reset of the window already warned about
 	pending     []string             // alerts of this cycle, sent once the lock is released
+}
+
+// startRow is the failed starts of one pool in a row.
+type startRow struct {
+	online  time.Time           // when the newest service known to have had its runner online was made
+	failed  []reconcile.Service // those that ended first and are newer than that, oldest first; at most FailAlertAfter
+	alerted bool                // the row has been alerted and no newer runner has come online since
 }
 
 // RateLimiter is the optional part of GH that reports GitHub's rate limit per installation.
@@ -118,7 +131,11 @@ func New(cfg Config, gh GH, rw RW) *Controller {
 	if cfg.FailAlertAfter <= 0 {
 		cfg.FailAlertAfter = 3
 	}
-	return &Controller{cfg: cfg, scopes: distinctScopes(cfg.Pools), gh: gh, rw: rw, now: time.Now, wake: make(chan struct{}, 1), alerted: map[int64]string{},
+	starts := map[string]*startRow{}
+	for _, p := range cfg.Pools {
+		starts[p.Prefix] = &startRow{}
+	}
+	return &Controller{cfg: cfg, starts: starts, spent: map[string]bool{}, scopes: distinctScopes(cfg.Pools), gh: gh, rw: rw, now: time.Now, wake: make(chan struct{}, 1), alerted: map[int64]string{},
 		idleSince: map[string]map[string]time.Time{}, held: map[string]map[string]reconcile.Hold{},
 		scopeFails: map[string]int{}, missing: map[string]int{}, goneAlerted: map[string]bool{}, lowWarn: map[string]time.Time{}}
 }
@@ -251,12 +268,9 @@ func (c *Controller) Cycle(ctx context.Context) (err error) {
 		return errors.Join(errs...)
 	}
 	services := c.lookable(all, rd.readable)
-	var sum poolOutcome
-	for _, p := range c.cfg.Pools {
-		o := c.cyclePool(ctx, now, p, rd, services)
-		errs = append(errs, o.errs...)
-		sum.created, sum.reaped, sum.services, sum.queued = sum.created+o.created, sum.reaped+o.reaped, sum.services+o.services, sum.queued+o.queued
-	}
+	c.forgetSpent(all)
+	sum := c.cyclePools(ctx, now, rd, services)
+	errs = append(errs, sum.errs...)
 	created, reaped = sum.created, sum.reaped
 	c.forgetAlerted(rd.jobs)
 	c.warnLowLimits()
@@ -322,13 +336,27 @@ type poolOutcome struct {
 	services        int // the pool's services once its plan is applied
 	queued          int // the pool's queued jobs in its readable scopes
 	errs            []error
+	limitsRefused   bool // Railway did not take the runner limits: no more creates in this cycle
+}
+
+// cyclePools runs every pool's part of the cycle and adds them up. The runner limits are the same for
+// every pool, so once Railway has not taken them no later pool creates anything either: each try would
+// cost four calls and fail. The next cycle tries one again.
+func (c *Controller) cyclePools(ctx context.Context, now time.Time, rd scopeReads, services []reconcile.Service) poolOutcome {
+	var sum poolOutcome
+	for _, p := range c.cfg.Pools {
+		o := c.cyclePool(ctx, now, p, rd, services, sum.limitsRefused)
+		sum.created, sum.reaped, sum.services, sum.queued = sum.created+o.created, sum.reaped+o.reaped, sum.services+o.services, sum.queued+o.queued
+		sum.errs, sum.limitsRefused = append(sum.errs, o.errs...), o.limitsRefused
+	}
+	return sum
 }
 
 // cyclePool plans and applies one pool: only its own services (by prefix), only the jobs that ask
 // for its label, in the scopes of its that could be read. Another pool's services are never its
-// supply, never count toward its maximum and are never reaped by it.
-func (c *Controller) cyclePool(ctx context.Context, now time.Time, p reconcile.Pool, rd scopeReads, services []reconcile.Service) poolOutcome {
-	var o poolOutcome
+// supply, never count toward its maximum and are never reaped by it. With limitsRefused it creates nothing.
+func (c *Controller) cyclePool(ctx context.Context, now time.Time, p reconcile.Pool, rd scopeReads, services []reconcile.Service, limitsRefused bool) poolOutcome {
+	o := poolOutcome{limitsRefused: limitsRefused}
 	var mine []reconcile.Service
 	for _, sv := range services {
 		if strings.HasPrefix(sv.Name, p.Prefix) {
@@ -346,22 +374,31 @@ func (c *Controller) cyclePool(ctx context.Context, now time.Time, p reconcile.P
 	})
 	c.held[p.Prefix] = plan.Held
 	left := len(mine) - c.reapAll(ctx, plan.Reap, &o)
+	createdBy := c.createAll(ctx, p, plan, readable, left, &o)
+	c.alertStarts(p, plan)
+	c.alertLate(now, p, jobs, mine, rd.runners, createdBy)
+	o.services = left + o.created
+	return o
+}
+
+// createAll applies the creates beside the left services the pool still has, and returns how many were
+// made per scope. It ends at the first one whose limits Railway did not take.
+func (c *Controller) createAll(ctx context.Context, p reconcile.Pool, plan reconcile.Plan, readable []reconcile.Scope, left int, o *poolOutcome) map[string]int {
 	createdBy := map[string]int{}
 	for _, cr := range plan.Create {
-		if left+o.created >= p.MaxRunners {
-			break // the plan counted on a removal that did not happen
+		if o.limitsRefused || left+o.created >= p.MaxRunners { // at the maximum, the plan counted on a removal that did not happen
+			break
 		}
 		if err := c.create(ctx, p, scopeByKey(readable, cr.Scope)); err != nil {
 			o.errs = append(o.errs, err)
+			o.limitsRefused = errors.Is(err, railway.ErrLimits)
 			continue
 		}
 		createdBy[cr.Scope]++
 		plan.Made(cr.Scope)
 		o.created++
 	}
-	c.alertLate(now, p, jobs, mine, rd.runners, createdBy)
-	o.services = left + o.created
-	return o
+	return createdBy
 }
 
 // reapAll applies the removals and returns how many places they free. A runner that turned busy or could
@@ -643,6 +680,7 @@ func (c *Controller) create(ctx context.Context, p reconcile.Pool, s reconcile.S
 		return fmt.Errorf("jit config %s: %w", s.Key(), err)
 	}
 	if _, err := c.rw.Create(ctx, p, name, map[string]string{"ACTIONS_RUNNER_INPUT_JITCONFIG": jit}); err != nil {
+		c.spent[name] = true // the service may be left behind, with no runner
 		if derr := c.gh.DeleteRunner(ctx, s, runnerID); derr != nil {
 			c.cfg.Log.Error("could not remove the runner of a failed service", "runner", name)
 		}
@@ -650,6 +688,52 @@ func (c *Controller) create(ctx context.Context, p reconcile.Pool, s reconcile.S
 	}
 	c.cfg.Log.Info("created", "service", name, "scope", s.Key(), "pool", p.Label)
 	return nil
+}
+
+// forgetSpent drops the names Railway no longer lists.
+func (c *Controller) forgetSpent(all []reconcile.Service) {
+	listed := map[string]bool{}
+	for _, sv := range all {
+		listed[sv.Name] = true
+	}
+	maps.DeleteFunc(c.spent, func(name string, _ bool) bool { return !listed[name] })
+}
+
+// noteStarts moves the pool's row on by what the plan saw. Services are compared by when they were
+// made: a long job on a runner from before a bad cap or image says nothing about the ones after it.
+func (c *Controller) noteStarts(row *startRow, plan reconcile.Plan) {
+	for _, sv := range plan.Online {
+		if !c.spent[sv.Name] && sv.CreatedAt.After(row.online) {
+			row.online = sv.CreatedAt
+		}
+	}
+	for _, sv := range plan.EndedFirst {
+		if !c.spent[sv.Name] {
+			c.spent[sv.Name] = true
+			row.failed = append(row.failed, sv)
+		}
+	}
+	row.failed = slices.DeleteFunc(row.failed, func(sv reconcile.Service) bool { return !sv.CreatedAt.After(row.online) })
+	slices.SortFunc(row.failed, func(a, b reconcile.Service) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	row.failed = row.failed[max(0, len(row.failed)-c.cfg.FailAlertAfter):]
+}
+
+// alertStarts raises one alert when FailAlertAfter services of the pool in a row ended before their
+// runner came online, which fails no cycle and keeps every job waiting, and one message when a newer
+// runner comes online.
+func (c *Controller) alertStarts(p reconcile.Pool, plan reconcile.Plan) {
+	row := c.starts[p.Prefix]
+	c.noteStarts(row, plan)
+	n := len(row.failed)
+	switch {
+	case n >= c.cfg.FailAlertAfter && !row.alerted:
+		row.alerted = true
+		c.pending = append(c.pending, fmt.Sprintf("controller: %d %s runner services in a row ended before their runner came online, the newest %s; "+
+			"check the pool's image, and RUNNER_MEMORY_GB and RUNNER_VCPUS if they are set", n, p.Label, row.failed[n-1].Name))
+	case n == 0 && row.alerted:
+		row.alerted = false
+		c.pending = append(c.pending, "controller: "+p.Label+" runners come online again")
+	}
 }
 
 // alertLate raises one alert per job of the pool that has waited past AlertAfter with no runner

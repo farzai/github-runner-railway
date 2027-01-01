@@ -156,7 +156,7 @@ limits. [docs/deploy.md](docs/deploy.md) has the full guide, rollout and rollbac
 | `RUNNER_SERVICE_PREFIX` | Railway service-name prefix of the runners: a letter, a letter or digit, a dash, e.g. `rp-` (single pool) | `rr-` |
 | `MAX_RUNNERS` | services at a time (single pool) | `8` |
 | `RUNNER_REGION` | Railway region id for the runners, e.g. `us-east4-eqdc4a`, for every pool without a `region` of its own; the API's `regions` query lists them. Unset leaves placement to Railway (the workspace's preferred region) | unset |
-| `RUNNER_MEMORY_GB` / `RUNNER_VCPUS` | memory (in GB) and vCPU limit of each runner service, e.g. `4` and `2` (decimals allowed), set before its first deploy; one value for every pool. Each is optional and independent: an unset one keeps Railway's per-service limit. If Railway refuses a limit (above the plan's maximum, for example), the service is deleted and the create fails, so no runner starts without it. A cap too small for a build kills the job | unset |
+| `RUNNER_MEMORY_GB` / `RUNNER_VCPUS` | memory (in decimal GB: `4` is 4,000,000,000 bytes) and vCPU limit of each runner service, e.g. `4` and `2` (fractions allowed), set before its first deploy; one value for every pool. Each is optional and independent: an unset one keeps Railway's per-service limit. If Railway does not accept a limit, the service is deleted, the create fails with `resource limits (RUNNER_MEMORY_GB, RUNNER_VCPUS)` in its error, and no pool creates more until the next cycle, so no runner starts without it. Whether Railway refuses a value above the plan's maximum or lowers it is not known. A cap too small for a build kills the job | unset |
 | `RUNNER_GROUP_ID` | the dedicated runner group of org runners; required for an `org:` scope, and the Default group (1) is refused | none |
 | `MAX_CREATE_PER_CYCLE` | services one pool creates in one cycle | `4` |
 | `POLL_SECONDS` | polling period (a queued-job webhook wakes a cycle sooner: after a 3 s debounce, and at least 20 s after the previous cycle started) | `120` |
@@ -164,7 +164,7 @@ limits. [docs/deploy.md](docs/deploy.md) has the full guide, rollout and rollbac
 | `IDLE_TTL_SECONDS` | how long a surplus idle runner is kept, from when the controller first sees it online; also how long one must wait before the queued jobs beside it count as held back | `120` |
 | `MAX_JOB_MINUTES` | job timeout; a service older than this plus 10 minutes is removed | `360` |
 | `ALERT_QUEUED_MINUTES` / `ALERT_WEBHOOK_URL` | log an alert (and POST `{"text": ...}` to the URL) when a job waits this long with no runner coming | `5` / none |
-| `ALERT_FAILED_CYCLES` | after this many failed cycles in a row: one alert (naming scopes unreadable that long), `/healthz` 503, and one "recovered" alert when a cycle succeeds again. A scope GitHub answers 404 for this many cycles in a row raises one alert of its own | `3` |
+| `ALERT_FAILED_CYCLES` | after this many failed cycles in a row: one alert (naming scopes unreadable that long), `/healthz` 503, and one "recovered" alert when a cycle succeeds again. A scope GitHub answers 404 for this many cycles in a row raises one alert of its own, and so do this many runner services of one pool in a row that ended before their runner came online (one more message follows when a newer runner does) | `3` |
 | `PORT` | HTTP port | `8080` |
 
 ### Several pools
@@ -321,7 +321,8 @@ Railway bills the CPU, memory and network the runner services actually use, plus
 controller, which idles most of the time. A job costs roughly its duration times the CPU and memory it
 uses; check your plan's prices. Keep `MAX_RUNNERS` and `MAX_JOB_MINUTES` as the real cap on spend.
 Where memory is metered, `RUNNER_MEMORY_GB` also bounds what one runner can hold, the page cache of a
-large build included.
+large build included. A build that reads and writes many files gets slower when the limit leaves little room for
+that cache, and a slower job costs more of everything else, so compare a job's duration before and after.
 Railway's usage limits are set per **workspace**, not per project, and reaching the hard limit takes
 *every* workload in the workspace offline (Railway docs, usage limits, read 2026-10-17). Set a soft
 limit (an email alert) for the runner fleet, and a hard limit only if the workspace holds nothing
@@ -348,6 +349,8 @@ pin a version (or a digest, `image@sha256:...`) so a runner never changes under 
 | A job stays queued, and its run is missing from `GET /repos/{repo}/actions/runs?status=queued` | GitHub's status filter sometimes leaves a queued run out. Each cycle also reads the 20 newest runs without the filter and serves their queued jobs (`unlisted_jobs` on `/healthz`, a warn line per job). A run pushed out of the 20 newest is never found that way: cancel it and re-run it |
 | A job stays queued | the job's labels must all be among `self-hosted`, `linux`, `x64` and your label; its repository must be in `RUNNER_SCOPES` and the App installed on it; `MAX_RUNNERS` may be reached |
 | How often cycles run, and what they cost | every cycle logs one `cycle` line: `duration`, `github_calls`, `railway_calls`, `created`, `reaped`, `held_back` (the scopes whose old queued jobs count as held back), `failed` |
+| `cycle failed` with `resource limits (RUNNER_MEMORY_GB, RUNNER_VCPUS)` | Railway did not accept the runner limits, and its reason follows. The service was deleted and no pool creates more until the next cycle, which tries one again. If it goes on, unset both variables and redeploy the controller |
+| Jobs stay queued while services come and go: `created` and then `reaping` with `container ended` or `never came online`, and no failed cycle | the containers end before their runner connects to GitHub: `RUNNER_MEMORY_GB` or `RUNNER_VCPUS` is too small for the runner to start, or the pool's image is broken. After `ALERT_FAILED_CYCLES` such services in a row, the alert `runner services in a row ended before their runner came online` names the pool. Look at a service's deploy log in Railway before it is removed, then raise or unset the limits, or set the previous image again |
 | Runner services pile up | each should go about a minute after its job ends ("runner gone" in the log); check the Railway token can delete services |
 | `docker: command not found` | expected: see Limits |
 
