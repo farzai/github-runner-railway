@@ -1,8 +1,8 @@
 # The runner image: the official actions runner plus the tools workflows expect, with sudo
 # and the docker group taken away. It has no docker: a Railway container has no docker daemon.
-# The base is pinned by tag and by the digest of its multi-arch index (2.338.0).
-ARG RUNNER_VERSION=2.338.0
-ARG RUNNER_DIGEST=sha256:4ffadc0002b2581327e06101fc8c06cd189232baf79fe561fac9caeb76f5e807
+# The base is pinned by tag and by the digest of its multi-arch index (2.339.1).
+ARG RUNNER_VERSION=2.339.1
+ARG RUNNER_DIGEST=sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f
 FROM ghcr.io/actions/actions-runner:${RUNNER_VERSION}@${RUNNER_DIGEST} AS base
 
 USER root

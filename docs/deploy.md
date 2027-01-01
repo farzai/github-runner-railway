@@ -132,6 +132,32 @@ Pin both images to a release (`:vX.Y.Z`, `:pg-vX.Y.Z`) or a digest. To upgrade, 
 controller; runners
 already running finish on the old image. Read CHANGELOG.md for anything that needs a new variable.
 
+### When the runner in an image gets too old
+
+Each image holds one version of GitHub's runner, and GitHub stops giving jobs to a version some months
+after its release. The jobs of a pool on that image then stay queued. A runner here lives for one job
+and does not update itself in time, so upgrade before that day, and build an image of your own again on
+the new base.
+
+GitHub announces the day in the annotations of the jobs that ran on such a runner. Open a run on GitHub
+and look at **Annotations** on its summary page, or ask the API with the id of a job:
+
+```
+gh api repos/<owner>/<repo>/check-runs/<job id>/annotations --jq '.[].message'
+```
+
+The line to look for:
+
+```
+Runner Version 2.338.0 will no longer be able to run jobs on January 4, 2027, please update your runner version.
+```
+
+With admin access to the repository you can also ask for the day of one version, `null` while none is set:
+
+```
+gh api repos/<owner>/<repo>/actions/runners/deprecations/<runner version> --jq .runtime_deprecates_at
+```
+
 ## Which image tag is current
 
 A push to `main` rebuilds the runner images only when `image/` changed, and the controller image only
