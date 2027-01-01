@@ -152,6 +152,12 @@ The line to look for:
 Runner Version 2.338.0 will no longer be able to run jobs on January 4, 2027, please update your runner version.
 ```
 
+With admin access to the repository you can also ask for the day of one version, `null` while none is set:
+
+```
+gh api repos/<owner>/<repo>/actions/runners/deprecations/<runner version> --jq .runtime_deprecates_at
+```
+
 ## Which image tag is current
 
 A push to `main` rebuilds the runner images only when `image/` changed, and the controller image only
